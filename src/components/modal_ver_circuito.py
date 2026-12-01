@@ -1,4 +1,5 @@
 # components/modal_ver_circuito.py
+import inspect
 import streamlit as st
 from utils.casos import cargar_info_caso
 from utils.pdf_caso import generar_pdf_caso
@@ -7,10 +8,30 @@ COLOR_ASIGNADO = "#70257E"       # Morado principal
 COLOR_SIN_CASO = "#8B95A5"       # Gris para módulos asignados pero sin caso
 COLOR_VACIO = "#E5E7EC"          # Gris claro para "No asignado"
 
+# El modal solo se cierra con el botón "Cerrar". Con dismissible=False Streamlit
+# desactiva la X, la tecla ESC y el clic fuera del modal; antes, cerrarlo así
+# dejaba 'mostrar_ver_circuito' en True y el modal reaparecía en el siguiente
+# rerun (pantalla "congelada"). Si la versión de Streamlit no soporta el
+# parámetro, se mantiene el comportamiento anterior.
+_KWARGS_DIALOG = (
+    {"dismissible": False}
+    if "dismissible" in inspect.signature(st.dialog).parameters else {}
+)
+
+
+def _cerrar_modal_ver_circuito(circuito):
+    """Limpia todo el estado del modal para que no vuelva a abrirse."""
+    st.session_state['mostrar_ver_circuito'] = False
+    st.session_state.pop('circuito_a_ver', None)
+    id_circuito = circuito.get('id', 'default')
+    for num_modulo in range(1, 7):
+        st.session_state.pop(f"pdf_ready_{id_circuito}_{num_modulo}", None)
+        st.session_state.pop(f"pdf_bytes_{id_circuito}_{num_modulo}", None)
+
 def mostrar_modal_ver_circuito(circuito):
     """Muestra un modal con el diseño visual del circuito (6 módulos)."""
     
-    @st.dialog(f" ", width="large")
+    @st.dialog(f" ", width="large", **_KWARGS_DIALOG)
     def _dialog():
         # ===== OCULTAR LA X DE CERRAR NATIVA =====
         st.markdown("""
@@ -40,8 +61,10 @@ def mostrar_modal_ver_circuito(circuito):
         # ===== BOTÓN CERRAR =====
         st.markdown("<br>", unsafe_allow_html=True)
         if st.button("Cerrar", key="cerrar_ver_circuito", use_container_width=True):
-            st.session_state['mostrar_ver_circuito'] = False
-            st.rerun()
+            _cerrar_modal_ver_circuito(circuito)
+            # El diálogo corre como fragmento: scope="app" fuerza el rerun de
+            # toda la página para que el modal desaparezca por completo.
+            st.rerun(scope="app")
     
     _dialog()
 

@@ -130,7 +130,10 @@ def mostrar():
                     if 'clave_caso_editando' in st.session_state:
                         del st.session_state['clave_caso_editando']
                     
-                    st.session_state['pagina'] = 'panel_medico'
+                    from escenas.crear_caso.utils import pagina_de_regreso, es_administrador
+                    if es_administrador():
+                        st.session_state['aviso_admin_casos'] = f"Caso {clave_mostrar} {accion_mostrar} correctamente."
+                    st.session_state['pagina'] = pagina_de_regreso()
                     st.rerun()
                 else:
                     st.error(f"Error al guardar caso: {mensaje}")
@@ -280,6 +283,8 @@ def _guardar_caso_completo():
             "instrucciones": {
                 "instrucciones_caso": caso.get('instrucciones_caso', ''),
                 "guion_paciente": caso.get('guion_paciente', ''),
+                "libreto": caso.get('libreto_paciente', []) or [],
+                "libreto_columna": caso.get('libreto_columna', '') or 'Paciente',
             },
             "visibilidad": {
                 "sprite": caso.get('visible_sprite', True),

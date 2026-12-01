@@ -23,20 +23,32 @@ def mostrar():
         st.error("No hay sesión activa de médico")
         return
     
-    medico_data = obtener_medico_supabase(identificador_medico)
-    if not medico_data:
-        st.error("No se encontró el perfil del médico")
-        return
-    
-    modulo_asignado = medico_data.get('modulo_asignado', 'No asignado')
-    nombre_medico = st.session_state.get('nombre', 'Médico')
-    
-    # ===== CALCULAR ID AUTOMÁTICO =====
-    if modulo_asignado not in CODIGO_ESPECIALIDAD:
-        st.error(f"El área '{modulo_asignado}' no tiene código asignado.")
-        return
-    
-    codigo = CODIGO_ESPECIALIDAD[modulo_asignado]
+    if st.session_state.get('tipo_usuario') == 'administrador':
+        # El administrador solo EDITA casos existentes: se muestran el área del
+        # caso y el médico autor; el responsable del caso no cambia.
+        if not modo_editar:
+            st.error("El administrador solo puede editar casos existentes.")
+            return
+        caso_admin = obtener_caso()
+        modulo_asignado = caso_admin.get('especialidad') or 'No asignado'
+        autor = obtener_medico_supabase(caso_admin.get('responsable', '')) or {}
+        nombre_medico = autor.get('nombre_completo') or caso_admin.get('responsable') or 'Médico'
+        codigo = CODIGO_ESPECIALIDAD.get(modulo_asignado, '')
+    else:
+        medico_data = obtener_medico_supabase(identificador_medico)
+        if not medico_data:
+            st.error("No se encontró el perfil del médico")
+            return
+        
+        modulo_asignado = medico_data.get('modulo_asignado', 'No asignado')
+        nombre_medico = st.session_state.get('nombre', 'Médico')
+        
+        # ===== CALCULAR ID AUTOMÁTICO =====
+        if modulo_asignado not in CODIGO_ESPECIALIDAD:
+            st.error(f"El área '{modulo_asignado}' no tiene código asignado.")
+            return
+        
+        codigo = CODIGO_ESPECIALIDAD[modulo_asignado]
     
     caso_actual = obtener_caso()
     

@@ -96,6 +96,18 @@ def mostrar():
     # al recorrer en orden de fecha, se queda el PDF más reciente de cada estudiante
     evaluaciones_dict = {e["matricula"]: e["url_pdf"] for e in res_eval.data} if res_eval.data else {}
 
+    # Historial de TODOS los estudiantes en 2 consultas (antes: 2 por estudiante y caso)
+    from utils.lectura_masiva import leer_tabla
+    con_chat = {(h.get("matricula"), h.get("caso")) for h in leer_tabla("historial_chat_estudiante", "matricula, caso")}
+    con_preguntas = {(h.get("matricula"), h.get("caso")) for h in leer_tabla("historial_preguntas_estudiante", "matricula, caso")}
+    # Para "falta médico": tipo de cada caso y evaluaciones ya enviadas (1 consulta cada una)
+    tipos_caso = {c.get("clave_caso"): c.get("tipo_caso") for c in leer_tabla("casos_clinicos", "clave_caso, tipo_caso")}
+    try:
+        enviadas_medico = {(e.get("matricula"), e.get("clave_caso"))
+                           for e in leer_tabla("evaluacion_docente", "matricula, clave_caso", {"estatus": "enviada"})}
+    except Exception:
+        enviadas_medico = None   # tabla no disponible: falta_medico consulta como antes
+
     # ===== CONSTRUIR LA TABLA =====
     headers = ["Matrícula", "Nombre", "Circuito", "Fecha Examen", "Estatus del Examen", "", ""]
     cols_pesos = [1.05, 2.1, 0.95, 1.1, 1.5, 1.3, 1.5]
@@ -143,12 +155,12 @@ def mostrar():
                 
                 total_casos += 1
                 
-                res_chat = supabase.table("historial_chat_estudiante").select("id").eq("matricula", matricula).eq("caso", caso).execute()
-                res_preg = supabase.table("historial_preguntas_estudiante").select("id").eq("matricula", matricula).eq("caso", caso).execute()
+                tiene_chat = (matricula, caso) in con_chat
+                tiene_preg = (matricula, caso) in con_preguntas
                 
-                if res_preg.data:
+                if tiene_preg:
                     completadas += 1
-                if res_chat.data or res_preg.data:
+                if tiene_chat or tiene_preg:
                     intentadas += 1
 
         # 3. Columna de Estatus
@@ -167,7 +179,10 @@ def mostrar():
         url_pdf_existente = evaluaciones_dict.get(matricula)
         from utils.evaluacion_automatica import en_curso, lanzar_evaluacion, falta_medico, ultimo_resultado
         termino = total_casos > 0 and intentadas >= total_casos
-        faltan_medico = falta_medico(matricula, circuito_nombre) if termino and not url_pdf_existente else []
+        faltan_medico = falta_medico(
+            matricula, circuito_nombre,
+            fila_circuito=circuitos_dict.get(circuito_nombre), tipos_caso=tipos_caso, enviadas=enviadas_medico,
+        ) if termino and not url_pdf_existente else []
 
         if url_pdf_existente:
             cols[5].link_button("Ver PDF", url_pdf_existente, use_container_width=True)

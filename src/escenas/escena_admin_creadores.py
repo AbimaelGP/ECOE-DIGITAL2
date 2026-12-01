@@ -93,6 +93,82 @@ def generar_nombre_archivo_medicos():
 
 # ==================== RENDERIZADO ====================
 
+def obtener_casos_para_admin():
+    """Todos los casos clínicos (una sola consulta), solo con las columnas del listado."""
+    from utils.lectura_masiva import leer_tabla
+    columnas = "clave_caso, especialidad, tipo_caso, responsable, fecha_actualizacion"
+    try:
+        # Solo el nombre del caso dentro de `data` (evita traer todo el JSON del caso)
+        casos = leer_tabla("casos_clinicos", columnas + ", nombre_caso:data->>nombre_caso")
+    except Exception:
+        casos = []
+        for c in leer_tabla("casos_clinicos", columnas + ", data"):
+            c["nombre_caso"] = (c.pop("data", None) or {}).get("nombre_caso", "")
+            casos.append(c)
+    return sorted(casos, key=lambda c: str(c.get("clave_caso") or ""))
+
+
+def _mostrar_tab_casos(meds):
+    from components.modal_ver_caso_admin import abrir_caso_admin, mostrar_modal_ver_caso_admin
+    from utils.casos import formatear_fecha_inteligente
+
+    if st.session_state.get("aviso_admin_casos"):
+        st.success(st.session_state.pop("aviso_admin_casos"))
+    st.markdown("**Casos subidos por los creadores:**")
+    try:
+        casos = obtener_casos_para_admin()
+    except Exception as e:
+        st.error(f"No se pudieron cargar los casos: {e}")
+        return
+    if not casos:
+        st.info("Todavía no hay casos registrados.")
+        return
+
+    nombres_medicos = {m.get("identificador"): m.get("nombre") for m in (meds or [])}
+
+    c_busq, c_esp = st.columns([2, 1])
+    busqueda = c_busq.text_input("Buscar por clave, nombre del caso o creador", key="admin_casos_busqueda",
+                                 placeholder="Ej: GO0001, cefalea, Dr. Pérez").strip().lower()
+    especialidades = sorted({c.get("especialidad") for c in casos if c.get("especialidad")})
+    esp = c_esp.selectbox("Especialidad", ["Todas"] + especialidades, key="admin_casos_especialidad")
+
+    def _coincide(c):
+        creador = nombres_medicos.get(c.get("responsable"), c.get("responsable") or "")
+        texto = " ".join(str(x or "") for x in (c.get("clave_caso"), c.get("nombre_caso"), creador)).lower()
+        return (not busqueda or busqueda in texto) and (esp == "Todas" or c.get("especialidad") == esp)
+
+    filtrados = [c for c in casos if _coincide(c)]
+    st.caption(f"{len(filtrados)} de {len(casos)} casos")
+
+    pesos = [1, 3, 1.6, 1.4, 1.6, 1.1, 1, 1]
+    enc = st.columns(pesos)
+    for col, titulo in zip(enc, ["Clave", "Nombre del caso", "Especialidad", "Tipo", "Creador", "Actualizado", "", ""]):
+        if titulo:
+            col.markdown(f"**{titulo}**")
+    for c in filtrados:
+        clave = c.get("clave_caso", "")
+        cols = st.columns(pesos)
+        cols[0].markdown(clave)
+        cols[1].markdown(c.get("nombre_caso") or "Sin nombre")
+        cols[2].markdown(c.get("especialidad") or "—")
+        cols[3].markdown(c.get("tipo_caso") or "—")
+        cols[4].markdown(nombres_medicos.get(c.get("responsable"), c.get("responsable") or "—"))
+        cols[5].markdown(formatear_fecha_inteligente(c.get("fecha_actualizacion")) if c.get("fecha_actualizacion") else "—")
+        if cols[6].button("Ver caso", key=f"admin_ver_caso_{clave}", use_container_width=True):
+            abrir_caso_admin(clave)
+            st.rerun()
+        if cols[7].button("Editar", key=f"admin_editar_caso_{clave}", use_container_width=True):
+            # Mismo flujo de 5 pasos que usa el médico; el caso sigue siendo de su autor
+            from escenas.crear_caso.utils import iniciar_modo_editar
+            if iniciar_modo_editar(clave):
+                st.session_state['pagina'] = 'editar_caso_paso_1'
+                st.rerun()
+            else:
+                st.error(f"No se pudo cargar el caso {clave} para editar")
+
+    mostrar_modal_ver_caso_admin()
+
+
 def mostrar():
     st.markdown("""
     <style>
@@ -115,7 +191,12 @@ def mostrar():
     """, unsafe_allow_html=True)
 
     st.markdown('<div class="section-title">Gestión de Creadores de Casos</div>', unsafe_allow_html=True)
-    tab_lista_med, tab_crear_med, tab_importar_med = st.tabs(["Lista de Creadores", "Crear Creador", "Importar y Exportar"])
+    import inspect
+    # Con clave, al volver de editar un caso se abre directamente la subpestaña "Casos"
+    _extra = {"key": "creadores_subtabs", "on_change": "rerun"} \
+        if "on_change" in inspect.signature(st.tabs).parameters else {}
+    tab_lista_med, tab_crear_med, tab_importar_med, tab_casos = st.tabs(
+        ["Lista de Creadores", "Crear Creador", "Importar y Exportar", "Casos"], **_extra)
     
     meds = obtener_medicos_supabase()
     
@@ -189,7 +270,7 @@ def mostrar():
                 if id_n and nom_n and p_n:
                     ex, msg = crear_medico_supabase(id_n, nom_n, mod_n, p_n, st.session_state.get('identificador', 'admin'))
                     if ex:
-                        st.session_state["medico_creado_msg"] = f"Perfil de médico creado: {nom_n} ({id_n}) — Área: {mod_n}"
+                        st.session_state["medico_creado_msg"] = f"✅ Perfil de médico creado: {nom_n} ({id_n}) — Área: {mod_n}"
                         st.session_state["form_crear_medico_n"] = n_form + 1
                         st.rerun()
                     else: st.error(msg)
@@ -262,4 +343,8 @@ def mostrar():
                         key="btn_confirmar_descarga_medicos"
                     )
         else:
-            st.info("No hay creadores registrados para exportar")
+            st.info("No hay creadores registrados para exportar")
+
+    # --- PESTAÑA CASOS ---
+    with tab_casos:
+        _mostrar_tab_casos(meds)

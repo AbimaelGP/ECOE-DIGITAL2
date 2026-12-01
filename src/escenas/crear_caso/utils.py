@@ -55,6 +55,9 @@ def inicializar_caso():
             'visible_sprite': True,
             'instrucciones_caso': '',
             'guion_paciente': '',
+            # Libreto (solo Paciente Estandarizado): filas Médico / Paciente
+            'libreto_paciente': [],
+            'libreto_columna': 'Paciente',
             # Paso 4 (Estudios)
             'estudios_incluidos': [],
             'valores_estudios': {},
@@ -83,6 +86,9 @@ def limpiar_caso():
     """Limpia el caso en creación"""
     if KEY_CASO in st.session_state:
         del st.session_state[KEY_CASO]
+    # Tarjetas del libreto del caso anterior
+    from escenas.crear_caso.libreto_tarjetas import limpiar_estado_libreto
+    limpiar_estado_libreto()
     if 'sprite_seleccionado' in st.session_state:
         del st.session_state['sprite_seleccionado']
     if 'imagenes_subidas' in st.session_state:
@@ -154,6 +160,8 @@ def iniciar_modo_editar(clave_caso):
         # ===== Instrucciones =====
         'instrucciones_caso': instrucciones.get('instrucciones_caso', ''),
         'guion_paciente': instrucciones.get('guion_paciente', ''),
+        'libreto_paciente': instrucciones.get('libreto', []) or [],
+        'libreto_columna': instrucciones.get('libreto_columna', '') or 'Paciente',
         
         # ===== Visibilidad =====
         'visible_sprite': visibilidad.get('sprite', True),
@@ -525,14 +533,28 @@ def ir_a_paso(numero_paso):
     st.rerun()
 
 
+def es_administrador():
+    return st.session_state.get('tipo_usuario') == 'administrador'
+
+
+def pagina_de_regreso():
+    """Al terminar o cancelar: el médico vuelve a su panel; el administrador a
+    Creadores de Casos → Casos (desde donde abrió la edición)."""
+    if es_administrador():
+        st.session_state['admin_tabs'] = 'Creadores de Casos'
+        st.session_state['creadores_subtabs'] = 'Casos'
+        return 'admin'
+    return 'panel_medico'
+
+
 def cancelar_creacion():
-    """Cancela el flujo actual y vuelve al panel médico."""
+    """Cancela el flujo actual y vuelve al panel médico (o al administrador)."""
     limpiar_caso()
     if KEY_MODO in st.session_state:
         del st.session_state[KEY_MODO]
     if 'clave_caso_editando' in st.session_state:
         del st.session_state['clave_caso_editando']
-    st.session_state['pagina'] = 'panel_medico'
+    st.session_state['pagina'] = pagina_de_regreso()
     st.rerun()
 
 

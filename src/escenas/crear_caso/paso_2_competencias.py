@@ -48,25 +48,30 @@ def mostrar():
     </div>
     """, unsafe_allow_html=True)
     
-    # ===== INICIALIZAR COMPETENCIAS SELECCIONADAS =====
+    # ===== COMPETENCIAS SELECCIONADAS =====
+    # La lista guardada en el caso es la ÚNICA fuente de verdad: cada casilla se
+    # marca a partir de ella y un clic solo agrega/quita esa competencia. Antes la
+    # casilla usaba su propio estado y, si Streamlit conservaba una casilla vieja
+    # desmarcada, se interpretaba como "desmarcada" y la competencia se borraba.
     if 'competencias_seleccionadas' not in caso or caso['competencias_seleccionadas'] is None:
         actualizar_caso('competencias_seleccionadas', [])
         caso['competencias_seleccionadas'] = []
-        
-    # Hacemos una copia local para iterar y guardar
-    competencias_actuales = caso.get('competencias_seleccionadas', []).copy()
-    
-    # Helper para verificar si una competencia ya está seleccionada
-    def esta_seleccionada(cat_principal, subcat, texto_comp):
-        for c in competencias_actuales:
-            if (c.get('texto') == texto_comp and 
-                c.get('categoria') == cat_principal and 
-                c.get('subcategoria') == subcat):
-                return True
-        return False
+    _normalizar_guardadas(caso)
+    competencias_actuales = caso['competencias_seleccionadas']
 
     col_izq, col_der = st.columns([1.15, 1], gap="large")
     with col_izq:
+        # Guardadas que ya no existen en el catálogo: se muestran para no perderlas
+        fuera = [c for c in competencias_actuales if not _en_catalogo(c)]
+        if fuera:
+            st.markdown('<div class="section-title">Guardadas en el caso (no están en el catálogo actual)</div>',
+                        unsafe_allow_html=True)
+            for c in fuera:
+                key_fuera = f"chk_fuera_{_clave_comp(c.get('categoria'), c.get('subcategoria'), c.get('texto'))}"
+                st.session_state[key_fuera] = True
+                st.checkbox(f"{c.get('subcategoria', '')}: {c.get('texto', '')}", key=key_fuera,
+                            on_change=_al_cambiar, args=(c.get('categoria'), c.get('subcategoria'), c.get('texto'), key_fuera))
+
         # ===== RENDERIZAR COMPETENCIAS POR CATEGORÍA =====
         for categoria_principal, subcategorias in COMPETENCIAS.items():
             st.markdown(f'<div class="section-title">{categoria_principal}</div>', unsafe_allow_html=True)
@@ -74,37 +79,14 @@ def mostrar():
             for subcategoria, lista_competencias in subcategorias.items():
                 with st.expander(f"📌 {subcategoria}", expanded=False):
                     for comp in lista_competencias:
-                        # Verificar si ya estaba seleccionada
-                        valor_actual = esta_seleccionada(categoria_principal, subcategoria, comp)
-                    
-                        # Usamos una key única
-                        key_checkbox = f"chk_{hash(categoria_principal+subcategoria+comp)}"
-                    
-                        # Renderizamos el checkbox
-                        seleccionada_ahora = st.checkbox(
-                            comp, 
-                            value=valor_actual, 
-                            key=key_checkbox
-                        )
-                    
-                        # Lógica para actualizar la lista sin usar on_change
-                        if seleccionada_ahora and not valor_actual:
-                            # Se acaba de marcar -> Agregar
-                            competencias_actuales.append({
-                                "categoria": categoria_principal,
-                                "subcategoria": subcategoria,
-                                "texto": comp
-                            })
-                        elif not seleccionada_ahora and valor_actual:
-                            # Se acaba de desmarcar -> Quitar
-                            competencias_actuales = [c for c in competencias_actuales if not (
-                                c.get('texto') == comp and 
-                                c.get('categoria') == categoria_principal and 
-                                c.get('subcategoria') == subcategoria
-                            )]
+                        key_checkbox = f"chk_{_clave_comp(categoria_principal, subcategoria, comp)}"
+                        # El estado de la casilla SIEMPRE refleja lo guardado en el caso
+                        st.session_state[key_checkbox] = _esta_seleccionada(
+                            competencias_actuales, categoria_principal, subcategoria, comp)
+                        st.checkbox(comp, key=key_checkbox, on_change=_al_cambiar,
+                                    args=(categoria_principal, subcategoria, comp, key_checkbox))
     
-    # Guardamos los cambios en el caso (siempre, para no perderlos)
-    actualizar_caso('competencias_seleccionadas', competencias_actuales)
+    competencias_actuales = obtener_caso().get('competencias_seleccionadas', [])
 
     # ===== VISTA PREVIA DEL FORMULARIO DE EVALUACIÓN DOCENTE =====
     with col_der:
@@ -159,3 +141,67 @@ def mostrar_vista_previa_formulario(competencias):
     st.markdown('<div class="ev-tarjeta"><b style="font-size:13px">Comentarios generales</b>'
                 '<div style="border:1px dashed #D1D5DB;border-radius:6px;padding:4px 8px;font-size:12px;color:#8A8FA0;margin-top:4px">'
                 '💬 Retroalimentación general para el estudiante</div></div>', unsafe_allow_html=True)
+
+
+# ==================== COMPETENCIAS: COMPARACIÓN Y CAMBIOS ====================
+
+def _norm_comp(texto):
+    """Texto comparable: sin número inicial ("1. "), mayúsculas, acentos ni espacios de más."""
+    import re
+    import unicodedata
+    t = unicodedata.normalize("NFD", str(texto or "")).lower()
+    t = "".join(c for c in t if unicodedata.category(c) != "Mn")
+    t = re.sub(r"^\s*\d+\s*[.)-]\s*", "", t)
+    return " ".join(t.split())
+
+
+def _clave_comp(categoria, subcategoria, texto):
+    import hashlib
+    base = f"{_norm_comp(categoria)}|{_norm_comp(subcategoria)}|{_norm_comp(texto)}"
+    return hashlib.md5(base.encode("utf-8")).hexdigest()[:16]
+
+
+def _misma(c, categoria, subcategoria, texto):
+    return (_norm_comp(c.get("texto")) == _norm_comp(texto)
+            and _norm_comp(c.get("categoria")) == _norm_comp(categoria)
+            and _norm_comp(c.get("subcategoria")) == _norm_comp(subcategoria))
+
+
+def _esta_seleccionada(lista, categoria, subcategoria, texto):
+    return any(_misma(c, categoria, subcategoria, texto) for c in lista)
+
+
+def _en_catalogo(c):
+    return any(_misma(c, cat, sub, txt)
+               for cat, subs in COMPETENCIAS.items() for sub, lst in subs.items() for txt in lst)
+
+
+def _normalizar_guardadas(caso):
+    """Ajusta las competencias guardadas al texto exacto del catálogo cuando solo
+    difieren en espacios, acentos, mayúsculas o numeración; quita duplicados y
+    descarta entradas que no son competencias (p. ej. texto suelto)."""
+    resultado = []
+    for c in caso.get('competencias_seleccionadas') or []:
+        if not isinstance(c, dict):
+            continue
+        for cat, subs in COMPETENCIAS.items():
+            for sub, lst in subs.items():
+                for txt in lst:
+                    if _misma(c, cat, sub, txt):
+                        c = {**c, "categoria": cat, "subcategoria": sub, "texto": txt}
+        if not _esta_seleccionada(resultado, c.get("categoria"), c.get("subcategoria"), c.get("texto")):
+            resultado.append(c)
+    if resultado != caso.get('competencias_seleccionadas'):
+        actualizar_caso('competencias_seleccionadas', resultado)
+        caso['competencias_seleccionadas'] = resultado
+
+
+def _al_cambiar(categoria, subcategoria, texto, key_checkbox):
+    """Se ejecuta SOLO cuando el usuario hace clic en la casilla."""
+    lista = list(obtener_caso().get('competencias_seleccionadas') or [])
+    if st.session_state.get(key_checkbox):
+        if not _esta_seleccionada(lista, categoria, subcategoria, texto):
+            lista.append({"categoria": categoria, "subcategoria": subcategoria, "texto": texto})
+    else:
+        lista = [c for c in lista if not _misma(c, categoria, subcategoria, texto)]
+    actualizar_caso('competencias_seleccionadas', lista)

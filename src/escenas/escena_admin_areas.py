@@ -61,9 +61,9 @@ def eliminar_circuito_supabase(circuito_id):
 def obtener_casos_disponibles():
     if not supabase: return []
     try:
-        response = supabase.table("casos_clinicos").select("clave_caso, especialidad, data").execute()
+        from utils.lectura_masiva import leer_tabla
         casos = []
-        for caso in response.data:
+        for caso in leer_tabla("casos_clinicos", "clave_caso, especialidad, data"):
             data = caso.get('data', {})
             casos.append({
                 "clave_caso": caso.get('clave_caso', ''),
@@ -270,14 +270,21 @@ def _celda(valor):
         valor = int(valor)
     return str(valor).strip()
 
-def crear_estudiante_supabase(matricula, nombre_completo, contraseña, creado_por):
+def crear_estudiante_supabase(matricula, nombre_completo, contraseña, creado_por,
+                              clave_acceso=None, datos_perfil=None):
+    """clave_acceso: si viene (p. ej. desde el Excel) se usa; si no, se genera como siempre.
+    datos_perfil: campos extra de perfiles_estudiantes (circuito, fecha y horas del examen)."""
     if not supabase: return False, "Supabase no conectado", None
-    clave_acceso = generar_clave_acceso()
+    clave_acceso = (clave_acceso or "").strip() or generar_clave_acceso()
     # El estudiante entra con su clave de acceso; si no se da contraseña, se usa la misma clave
     password_hash = hashlib.sha256((contraseña or clave_acceso).encode()).hexdigest()
     try:
         supabase.table("usuarios").insert({"identificador": matricula, "nombre": nombre_completo, "tipo_usuario": "estudiante", "password_hash": password_hash}).execute()
-        supabase.table("perfiles_estudiantes").insert({"matricula": matricula, "nombre_completo": nombre_completo, "clave_acceso": clave_acceso, "creado_por": creado_por}).execute()
+        perfil = {"matricula": matricula, "nombre_completo": nombre_completo, "clave_acceso": clave_acceso, "creado_por": creado_por}
+        perfil.update({k: v for k, v in (datos_perfil or {}).items() if v not in (None, "")})
+        supabase.table("perfiles_estudiantes").insert(perfil).execute()
+        from utils.lectura_masiva import vaciar_memo
+        vaciar_memo()   # el nuevo estudiante debe aparecer en las demás pestañas de este mismo clic
         return True, "Estudiante creado exitosamente", clave_acceso
     except Exception as e:
         return False, f"Error: {str(e)}", None
@@ -285,11 +292,15 @@ def crear_estudiante_supabase(matricula, nombre_completo, contraseña, creado_po
 def obtener_estudiantes_supabase():
     if not supabase: return []
     try:
-        response = supabase.table("usuarios").select("*").eq("tipo_usuario", "estudiante").execute()
+        from utils.lectura_masiva import leer_tabla
+        usuarios = leer_tabla("usuarios", "*", {"tipo_usuario": "estudiante"})
+        # Todos los perfiles en UNA consulta (antes era una consulta por estudiante)
+        perfiles = {}
+        for p in leer_tabla("perfiles_estudiantes"):
+            perfiles.setdefault(p.get("matricula"), p)   # el primero, como antes (data[0])
         estudiantes = []
-        for user in response.data:
-            perfil_response = supabase.table("perfiles_estudiantes").select("*").eq("matricula", user["identificador"]).execute()
-            perfil = perfil_response.data[0] if perfil_response.data else {}
+        for user in usuarios:
+            perfil = perfiles.get(user["identificador"], {})
             estudiantes.append({
                 "matricula": user["identificador"], "nombre": user["nombre"], "clave_acceso": perfil.get("clave_acceso", ""),
                 "numero_estudiante": perfil.get("numero_estudiante", ""), "circuito_asignado": perfil.get("circuito_asignado", ""),
@@ -308,6 +319,79 @@ def _a_fecha(v):
 def _a_hora(v):
     """Texto de la base → time (acepta 08:00, 8:00, 7, 7am…)."""
     return leer_hora(_celda(v) if not hasattr(v, "hour") else v)
+
+# ==================== IMPORTACIÓN DE ESTUDIANTES ====================
+# Columnas del Excel (las mismas que exporta la app). Los encabezados se comparan sin
+# mayúsculas, acentos, espacios ni guiones, así que "Matrícula", "matricula" o
+# "MATRICULA" funcionan igual. También se acepta el formato anterior.
+_ALIAS_IMPORTACION = {
+    "matricula": ["matricula"],
+    "nombre": ["nombrecompleto", "nombre"],
+    "clave_acceso": ["clavedeacceso", "claveacceso", "clave"],
+    "contrasena": ["contrasena", "password"],          # formato anterior (opcional)
+    "circuito_asignado": ["circuito", "circuitoasignado"],
+    "fecha_examen": ["fechaexamen", "fechadeexamen", "fecha"],
+    "hora_inicio": ["horainicio", "horadeinicio"],
+    "hora_fin": ["horafin", "horadefin", "horatermino", "horadetermino"],
+}
+
+
+def _normalizar_encabezado(texto):
+    import unicodedata
+    t = unicodedata.normalize("NFD", str(texto or "")).lower()
+    return "".join(c for c in t if c.isalnum() and unicodedata.category(c) != "Mn")
+
+
+def _mapear_columnas_importacion(columnas):
+    """{campo_interno: nombre_de_columna_en_el_excel} para las columnas reconocidas."""
+    normalizadas = {_normalizar_encabezado(c): c for c in columnas}
+    mapa = {}
+    for campo, alias in _ALIAS_IMPORTACION.items():
+        for a in alias:
+            if a in normalizadas:
+                mapa[campo] = normalizadas[a]
+                break
+    return mapa
+
+
+def importar_estudiantes(df_import, creado_por, circuitos_validos=None):
+    """Crea los estudiantes del Excel. Devuelve (exitos, errores, avisos) — listas de textos por fila."""
+    mapa = _mapear_columnas_importacion(df_import.columns)
+    exitos, errores, avisos = [], [], []
+    for n, (_, row) in enumerate(df_import.iterrows(), start=2):   # fila 1 = encabezados
+        val = {campo: _celda(row.get(col)) for campo, col in mapa.items()}
+        if not any(val.values()):
+            continue  # fila vacía
+        matricula, nombre = val.get("matricula", ""), val.get("nombre", "")
+        if not matricula or not nombre:
+            errores.append(f"Fila {n}: falta la matrícula o el nombre completo")
+            continue
+
+        perfil = {}
+        circuito = val.get("circuito_asignado", "")
+        if circuito:
+            if circuitos_validos is not None and circuito not in circuitos_validos:
+                avisos.append(f"Fila {n} ({matricula}): el circuito «{circuito}» no existe; no se asignó")
+            else:
+                perfil["circuito_asignado"] = circuito
+        for campo, etiqueta in (("fecha_examen", "la fecha"), ("hora_inicio", "la hora de inicio"), ("hora_fin", "la hora de fin")):
+            texto = val.get(campo, "")
+            if texto:
+                guardable = _valor_guardable(campo, texto)
+                if guardable:
+                    perfil[campo] = guardable
+                else:
+                    avisos.append(f"Fila {n} ({matricula}): no se entendió {etiqueta} «{texto}»; no se guardó")
+
+        exito, mensaje, clave = crear_estudiante_supabase(
+            matricula, nombre, val.get("contrasena", ""), creado_por,
+            clave_acceso=val.get("clave_acceso", ""), datos_perfil=perfil)
+        if exito:
+            exitos.append(f"{matricula} (clave {clave})")
+        else:
+            errores.append(f"Fila {n} ({matricula}): {mensaje}")
+    return exitos, errores, avisos
+
 
 def _valor_guardable(campo, v):
     """Lo que se guarda en la base: fecha YYYY-MM-DD, hora HH:MM, vacío = None (nunca NaN)."""
@@ -576,30 +660,38 @@ def mostrar():
     # --- PESTAÑA IMPORTAR/EXPORTAR ---
     with tab_importar:
         st.markdown("### Importar Estudiantes desde Excel")
-        st.caption("Formato requerido: columnas 'matricula' y 'nombre'. La columna 'contraseña' es opcional: "
-                   "cada estudiante entra con la clave de acceso que genera la app.")
+        st.caption('Columnas requeridas: "matricula", "nombre completo", "clave de acceso", "circuito", '
+                   '"fecha examen", "hora inicio", "hora fin".')
+        if st.session_state.get("resultado_importacion"):
+            res = st.session_state.pop("resultado_importacion")
+            st.success(f"Importación completada: {len(res['exitos'])} creados, {len(res['errores'])} con error"
+                       + (f", {len(res['avisos'])} avisos" if res['avisos'] else ""))
+            if res["errores"] or res["avisos"]:
+                with st.expander("Ver detalle de errores y avisos", expanded=True):
+                    for e in res["errores"]: st.error(e)
+                    for a in res["avisos"]: st.warning(a)
         archivo_excel = st.file_uploader("Subir archivo Excel", type=['xlsx', 'xls'], key="upload_estudiantes_masivo")
         
         if archivo_excel:
             try:
                 df_import = pd.read_excel(archivo_excel, dtype=str)
+                mapa = _mapear_columnas_importacion(df_import.columns)
+                faltan = [n for c, n in (("matricula", "Matrícula"), ("nombre", "Nombre Completo")) if c not in mapa]
                 st.write("Vista previa de los datos a importar:")
                 st.dataframe(df_import.head(), use_container_width=True)
-                if st.button("Confirmar Importación", key="btn_confirmar_importacion"):
+                if faltan:
+                    st.error("Faltan columnas obligatorias: " + ", ".join(faltan))
+                if not faltan and st.button("Confirmar Importación", key="btn_confirmar_importacion"):
                     creado_por = st.session_state.get('identificador', 'admin')
-                    exitos, errores = 0, 0
-                    for _, row in df_import.iterrows():
-                        matricula = _celda(row.get('matricula', row.get('matrícula')))
-                        nombre = _celda(row.get('nombre'))
-                        contraseña = _celda(row.get('contraseña'))
-                        if not (matricula or nombre or contraseña):
-                            continue  # fila vacía
-                        if matricula and nombre:
-                            exito, _, _ = crear_estudiante_supabase(matricula, nombre, contraseña, creado_por)
-                            if exito: exitos += 1
-                            else: errores += 1
-                        else: errores += 1
-                    st.success(f"Importación completada: {exitos} exitosos, {errores} errores"); st.rerun()
+                    try:
+                        from escenas.escena_admin_creadores import obtener_lista_circuitos
+                        circuitos_validos = {c for c in obtener_lista_circuitos() if c != "Todos"}
+                    except Exception:
+                        circuitos_validos = None
+                    with st.spinner("Importando estudiantes..."):
+                        exitos, errores, avisos = importar_estudiantes(df_import, creado_por, circuitos_validos)
+                    st.session_state["resultado_importacion"] = {"exitos": exitos, "errores": errores, "avisos": avisos}
+                    st.rerun()
             except Exception as e: st.error(f"Error al leer el archivo: {e}")
         
         st.markdown("---")
