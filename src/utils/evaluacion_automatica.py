@@ -43,19 +43,41 @@ def circuito_terminado(matricula, circuito):
     return True
 
 
-def falta_medico(matricula, circuito):
-    """Claves de los casos estandarizados del circuito que aún no tienen evaluación enviada del médico."""
+def _casos_de_fila_circuito(circuito):
+    """Igual que evaluador_batch.obtener_casos_circuito, pero con la fila ya leída."""
+    casos = []
+    for i in range(1, 7):
+        clave_caso = circuito.get(f"caso_{i}")
+        area = circuito.get(f"modulo_{i}")
+        if clave_caso and area and area != "No asignar":
+            casos.append({"area": area, "clave_caso": clave_caso, "num_area": i})
+    return casos
+
+
+def falta_medico(matricula, circuito, fila_circuito=None, tipos_caso=None, enviadas=None):
+    """Claves de los casos estandarizados del circuito que aún no tienen evaluación enviada del médico.
+    Opcionales (para no consultar por estudiante desde el administrador):
+      fila_circuito: fila del circuito ya leída
+      tipos_caso: {clave_caso: tipo_caso}
+      enviadas:   {(matricula, clave_caso)} con evaluación del médico "enviada"."""
     from utils.evaluacion_dual import obtener_caso, modalidad_de
+    casos = _casos_de_fila_circuito(fila_circuito) if fila_circuito is not None else _casos(circuito)
     faltan = []
-    for c in _casos(circuito):
-        info = obtener_caso(c["clave_caso"]) or {}
-        if modalidad_de(info.get("tipo_caso")) != "Estandarizado":
+    for c in casos:
+        if tipos_caso is not None and c["clave_caso"] in tipos_caso:
+            tipo = tipos_caso[c["clave_caso"]]
+        else:
+            tipo = (obtener_caso(c["clave_caso"]) or {}).get("tipo_caso")
+        if modalidad_de(tipo) != "Estandarizado":
             continue
-        try:
-            r = supabase.table("evaluacion_docente").select("id").eq("matricula", matricula) \
-                .eq("clave_caso", c["clave_caso"]).eq("estatus", "enviada").execute().data
-        except Exception:
-            r = None
+        if enviadas is not None:
+            r = (matricula, c["clave_caso"]) in enviadas
+        else:
+            try:
+                r = supabase.table("evaluacion_docente").select("id").eq("matricula", matricula) \
+                    .eq("clave_caso", c["clave_caso"]).eq("estatus", "enviada").execute().data
+            except Exception:
+                r = None
         if not r:
             faltan.append(c["clave_caso"])
     return faltan

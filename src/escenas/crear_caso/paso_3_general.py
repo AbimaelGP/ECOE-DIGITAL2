@@ -227,8 +227,33 @@ def mostrar():
         
         # ===== GUION DEL PACIENTE (Solo si no es Estático) =====
         guion_paciente = ""
+        libreto_filas = None
+        libreto_columna = None
         
-        if tipo_caso != "Estático":
+        if tipo_caso == "Paciente Estandarizado":
+            # Libreto: una tarjeta por pregunta (en el PDF sale como tabla Médico / Paciente)
+            st.markdown('<div class="section-title">Libreto del Paciente</div>', unsafe_allow_html=True)
+            st.caption("Escribe cada pregunta del médico y la respuesta que debe dar el actor, "
+                       "o pega un texto con formato en «Pegar texto con formato».")
+            libreto_columna = st.text_input(
+                "Encabezado de la columna del paciente",
+                value=caso.get('libreto_columna', '') or 'Paciente',
+                placeholder="Ej: Paciente, Madre/Paciente",
+                key="paso3_libreto_columna"
+            )
+            from escenas.crear_caso.libreto_tarjetas import mostrar_editor_libreto
+            libreto_filas = mostrar_editor_libreto(caso.get('libreto_paciente', []), libreto_columna)
+            guion_paciente = st.text_area(
+                "Indicaciones generales para el actor (opcional)",
+                value=caso.get('guion_paciente', ''),
+                height=100,
+                placeholder="Ej: quién es el paciente, su actitud y cómo debe responder. "
+                            "Lo que escribas a partir de \"Exploración física\" no se imprime en el libreto.",
+                key="paso3_guion"
+            )
+            st.markdown("---")
+        
+        elif tipo_caso != "Estático":
             st.markdown('<div class="section-title">Guión del Paciente</div>', unsafe_allow_html=True)
             st.caption(f"El guión es necesario para el tipo de caso: **{tipo_caso}**.")
             
@@ -259,7 +284,8 @@ def mostrar():
                 st.session_state, nombre, edad, sexo, motivo_consulta, descripcion,
                 antecedentes, medicamentos, guion_paciente,
                 visible_sprite, visible_nombre, visible_edad, visible_sexo,
-                visible_motivo, visible_descripcion, visible_antecedentes, visible_medicamentos
+                visible_motivo, visible_descripcion, visible_antecedentes, visible_medicamentos,
+                libreto_filas=libreto_filas, libreto_columna=libreto_columna
             )
             ir_a_paso(2) # Regresa a Competencias
         
@@ -281,8 +307,11 @@ def mostrar():
             if not medicamentos or not medicamentos.strip():
                 errores.append("Medicamentos Actuales")
             
-            # Validar guion solo si NO es estático
-            if tipo_caso != "Estático":
+            # Validar guion / libreto según el tipo de caso
+            if tipo_caso == "Paciente Estandarizado":
+                if not _tabla_a_libreto(libreto_filas):
+                    errores.append("Libreto del paciente (al menos una pregunta)")
+            elif tipo_caso != "Estático":
                 if not guion_paciente or not guion_paciente.strip():
                     errores.append("Guión del paciente")
             
@@ -294,16 +323,42 @@ def mostrar():
                     st.session_state, nombre, edad, sexo, motivo_consulta, descripcion,
                     antecedentes, medicamentos, guion_paciente,
                     visible_sprite, visible_nombre, visible_edad, visible_sexo,
-                    visible_motivo, visible_descripcion, visible_antecedentes, visible_medicamentos
+                    visible_motivo, visible_descripcion, visible_antecedentes, visible_medicamentos,
+                    libreto_filas=libreto_filas, libreto_columna=libreto_columna
                 )
                 ir_a_paso(4) # Avanza a Estudios
+
+
+def _tabla_a_libreto(tabla):
+    """Tarjetas del libreto (lista de dicts o DataFrame) → [{medico, paciente}] sin filas vacías."""
+    if tabla is None:
+        return []
+    registros = tabla.to_dict("records") if hasattr(tabla, "to_dict") else list(tabla)
+    libreto = []
+    for r in registros:
+        medico = str(r.get("medico") or "").strip()
+        paciente = str(r.get("paciente") or "").strip()
+        if medico.lower() in ("nan", "none"):
+            medico = ""
+        if paciente.lower() in ("nan", "none"):
+            paciente = ""
+        if medico or paciente:
+            libreto.append({"medico": medico, "paciente": paciente})
+    return libreto
 
 
 def _guardar_datos_paso3(session_state, nombre, edad, sexo, motivo_consulta, descripcion,
                           antecedentes, medicamentos, guion_paciente,
                           visible_sprite, visible_nombre, visible_edad, visible_sexo,
-                          visible_motivo, visible_descripcion, visible_antecedentes, visible_medicamentos):
+                          visible_motivo, visible_descripcion, visible_antecedentes, visible_medicamentos,
+                          libreto_filas=None, libreto_columna=None):
     """Guarda todos los datos del paso 3 en session_state"""
+    
+    # Libreto (solo se recibe en Paciente Estandarizado)
+    if libreto_filas is not None:
+        actualizar_caso('libreto_paciente', _tabla_a_libreto(libreto_filas))
+    if libreto_columna is not None:
+        actualizar_caso('libreto_columna', libreto_columna.strip() or 'Paciente')
     
     # Datos del paciente
     actualizar_caso('nombre', nombre.strip())
@@ -352,7 +407,7 @@ def mostrar_selector_sprite_paso3():
                 st.image(sprite['url'], width=80)
             except:
                 st.write("🖼️")
-            #st.caption(sprite.get('nombre', ''))
+            st.caption(sprite.get('nombre', ''))
 
             if st.button("Seleccionar", key=f"sprite_sel_paso3_{idx}"):
                 st.session_state.sprite_seleccionado = sprite['url']
@@ -360,4 +415,4 @@ def mostrar_selector_sprite_paso3():
                 st.rerun()
             
             if st.session_state.get('sprite_seleccionado') == sprite['url']:
-                st.markdown("✅")
+                st.markdown("Seleccionado")

@@ -165,7 +165,8 @@ def _tabla(nombre, columnas="*"):
     if not supabase:
         return []
     try:
-        return supabase.table(nombre).select(columnas).execute().data or []
+        from utils.lectura_masiva import leer_tabla
+        return leer_tabla(nombre, columnas)
     except Exception as e:
         print(f"⚠️ No se pudo leer {nombre}: {e}")
         return []

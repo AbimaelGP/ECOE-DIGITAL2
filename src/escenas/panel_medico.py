@@ -1,4 +1,5 @@
 # escenas/escena_panel_medico.py
+import inspect
 import streamlit as st
 from datetime import datetime
 import pandas as pd
@@ -344,6 +345,17 @@ def obtener_imagen_estudio(clave_caso, nombre_estudio):
 
 # ==================== MOSTRAR DASHBOARD ====================
 
+# Streamlit reciente: st.tabs puede saber qué pestaña está abierta y ejecutar solo esa
+_TABS_PEREZOSAS = "on_change" in inspect.signature(st.tabs).parameters
+
+
+def _pestana_abierta(tab):
+    if not _TABS_PEREZOSAS:
+        return True
+    abierta = getattr(tab, "open", None)
+    return True if abierta is None else bool(abierta)
+
+
 def mostrar():
     """Muestra el dashboard del médico"""
        # ===== LEER IMAGEN DE FONDO EN BASE64 =====
@@ -499,29 +511,6 @@ def mostrar():
         }}
     </style>
     """, unsafe_allow_html=True)
-
-    # ===== CSS DE PESTAÑAS ESTILO ADMIN (separado para no romper el f-string) =====
-    st.markdown("""
-    <style>
-        .stTabs [data-baseweb="tab-list"] {
-            gap: 1rem;
-            background-color: #FFFFFF;
-            border-radius: 10px;
-            padding: 0.5rem;
-        }
-        .stTabs [data-baseweb="tab"] {
-            color: #626779;
-            font-size: 18px !important;
-            font-weight: 600 !important;
-            padding: 0.5rem 2rem !important;
-        }
-        .stTabs [aria-selected="true"] {
-            background-color: #70257E !important;
-            color: #FFFFFF !important;
-            border-radius: 8px;
-        }
-    </style>
-    """, unsafe_allow_html=True)
     
     # Titulo
     st.markdown('<h1 class="medico-title">Perfil de Médico</h1>', unsafe_allow_html=True)
@@ -536,126 +525,141 @@ def mostrar():
     medico_data = obtener_medico_supabase(identificador_medico)
     modulo_asignado = medico_data.get('modulo_asignado', 'No asignado') if medico_data else 'No asignado'
 
-    # ===== PESTAÑAS DEL PERFIL MÉDICO (estilo admin) =====
-    tab_casos, tab_evaluar = st.tabs(["Casos Clínicos", "Evaluar Estudiantes"])
+    # ===== PESTAÑAS DEL PERFIL MÉDICO (mismo estilo que las del administrador) =====
+    st.markdown("""
+    <style>
+        .stTabs [data-baseweb="tab-list"] { gap: 1rem; background-color: #FFFFFF; border-radius: 10px; padding: 0.5rem; }
+        .stTabs [data-baseweb="tab"] { color: #626779; font-size: 18px !important; font-weight: 600 !important; padding: 0.5rem 2rem !important; }
+        .stTabs [aria-selected="true"] { background-color: #70257E !important; color: #FFFFFF !important; border-radius: 8px; }
+    </style>
+    """, unsafe_allow_html=True)
+    opciones_vista = ["Casos Clínicos", "Evaluar Estudiantes"]
+    # Al volver de evaluar a un estudiante se abre directamente "Evaluar Estudiantes"
+    volver_a_evaluar = st.session_state.pop("medico_tab", None) == "evaluar"
+    if _TABS_PEREZOSAS:
+        if volver_a_evaluar:
+            st.session_state["medico_tabs"] = "Evaluar Estudiantes"
+        tab_casos, tab_evaluar = st.tabs(opciones_vista, key="medico_tabs", on_change="rerun")
+    else:
+        tab_casos, tab_evaluar = st.tabs(opciones_vista)
 
-    # ---------- PESTAÑA: CASOS CLÍNICOS ----------
-    with tab_casos:
-        st.markdown('<div class="section-title">Casos Clínicos</div>', unsafe_allow_html=True)
-    
-        col_add1, col_add2, col_add3 = st.columns([3, 1, 1])
-        with col_add3:
-            with st.container(key="contenedor_boton_anadir"):
-                if st.button("+ Añadir caso", use_container_width=True, key="btn_anadir_caso"):
-                    from escenas.crear_caso.utils import iniciar_modo_crear
-                    iniciar_modo_crear()
-                    st.session_state['pagina'] = 'crear_caso_paso_1'
-                    st.rerun()
-    
-        st.markdown("---")
-       
-        casos = obtener_casos_medico_supabase(identificador_medico, modulo_asignado)
-    
-        if casos:
-            with st.container():
-                col1, col2, col3, col4, col5, col6, col7 = st.columns([0.8, 2.2, 1.6, 1.1, 0.8, 1, 1])
-
-                with col1:
-                    st.markdown("**Clave**")
-                with col2:
-                    st.markdown("**Nombre del caso**")
-                with col3:
-                    st.markdown("**Área**")
-                with col4:
-                    st.markdown("**Fecha Actualizado**")
-                with col5:
-                    st.markdown("**Editar**")
-                with col6:
-                    st.markdown("**Eliminar**")
-                with col7:
-                    st.markdown("**Descargar**")
-            
-                st.markdown("---")
-            
-                for caso in casos:
-                    col1, col2, col3, col4, col5, col6, col7 = st.columns([0.8, 2.2, 1.6, 1.1, 0.8, 1, 1])
-                
-                    data_paciente = caso.get('data', {})
-                    nombre_caso = data_paciente.get('nombre_caso') or 'Sin nombre'
-                
-                    with col1:
-                        st.markdown(f"{caso['clave_caso']}")
-                    with col2:
-                        st.markdown(f'<span style="font-size: 12px; color: #626779;">{nombre_caso}</span>', unsafe_allow_html=True)
-                    with col3:
-                        st.markdown(f"{caso['especialidad']}")
-                    with col4:
-                        fecha_raw = caso.get('fecha_actualizacion', '')
-                        fecha_formateada = formatear_fecha_inteligente(fecha_raw)
-                        st.markdown(f"{fecha_formateada}")
-                    with col5:
-                        with st.container(key=f"contenedor_boton_editar_{caso['clave_caso']}"):
-                            if st.button("Editar", key=f"editar_{caso['clave_caso']}", use_container_width=True):
-                                from escenas.crear_caso.utils import iniciar_modo_editar
-                                exito = iniciar_modo_editar(caso['clave_caso'])
-                                if exito:
-                                    st.session_state['pagina'] = 'editar_caso_paso_1'
-                                    st.rerun()
-                                else:
-                                    st.error(f"No se pudo cargar el caso {caso['clave_caso']} para editar")
-                    with col6:
-                        with st.container(key=f"contenedor_boton_eliminar_{caso['clave_caso']}"):
-                            with st.popover("Eliminar", use_container_width=True):
-                                st.warning(f"¿Eliminar caso '{data_paciente.get('nombre', caso['clave_caso'])}'?")
-                                col_si, col_no = st.columns(2)
-                                with col_si:
-                                    if st.button("Sí", key=f"confirmar_si_{caso['clave_caso']}", use_container_width=True):
-                                        exito, mensaje = eliminar_caso_supabase(caso['clave_caso'])
-                                        if exito:
-                                            st.success("Caso eliminado")
-                                            st.rerun()
-                                        else:
-                                            st.error(mensaje)
-                                with col_no:
-                                    if st.button("No", key=f"confirmar_no_{caso['clave_caso']}", use_container_width=True):
-                                        st.rerun()
-                
-                    with col7:
-                        with st.container(key=f"contenedor_boton_pdf_{caso['clave_caso']}"):
-                            # Generar PDF al hacer clic (lazy)
-                            if st.button("PDF", key=f"pdf_{caso['clave_caso']}", use_container_width=True):
-                                with st.spinner("Generando PDF..."):
-                                    try:
-                                        info_caso = cargar_info_caso(caso['clave_caso'])
-                                        if not info_caso:
-                                            st.error("No se pudo cargar la información del caso")
-                                        else:
-                                            pdf_buffer = generar_pdf_caso(caso['clave_caso'], info_caso)
-                                            st.session_state[f'pdf_bytes_{caso["clave_caso"]}'] = pdf_buffer.getvalue()
-                                            st.session_state[f'pdf_ready_{caso["clave_caso"]}'] = True
-                                            st.rerun()
-                                    except Exception as e:
-                                        st.error(f"Error generando PDF: {e}")
-                        
-                            # Mostrar botón de descarga si el PDF ya está listo
-                            if st.session_state.get(f'pdf_ready_{caso["clave_caso"]}', False):
-                                st.download_button(
-                                    label="⬇ Descargar",
-                                    data=st.session_state[f'pdf_bytes_{caso["clave_caso"]}'],
-                                    file_name=f"{caso['clave_caso']}_{data_paciente.get('nombre_caso', 'caso').replace(' ', '_')}.pdf",
-                                    mime="application/pdf",
-                                    key=f"download_{caso['clave_caso']}",
-                                    use_container_width=True,
-                                )
-                
-                    st.markdown("---")
-        else:
-            st.info("No tienes casos creados. Presiona '+ Añadir caso' para crear uno.")
-
-    # ---------- PESTAÑA: EVALUAR ESTUDIANTES ----------
     with tab_evaluar:
-        from escenas import escena_medico_evaluar
-        escena_medico_evaluar.mostrar_lista()
+        if _pestana_abierta(tab_evaluar):
+            from escenas import escena_medico_evaluar
+            escena_medico_evaluar.mostrar_lista()
+
+    with tab_casos:
+        if _pestana_abierta(tab_casos):
+            st.markdown('<div class="section-title">Casos Clínicos</div>', unsafe_allow_html=True)
+    
+            col_add1, col_add2, col_add3 = st.columns([3, 1, 1])
+            with col_add3:
+                with st.container(key="contenedor_boton_anadir"):
+                    if st.button("+ Añadir caso", use_container_width=True, key="btn_anadir_caso"):
+                        from escenas.crear_caso.utils import iniciar_modo_crear
+                        iniciar_modo_crear()
+                        st.session_state['pagina'] = 'crear_caso_paso_1'
+                        st.rerun()
+    
+            st.markdown("---")
+       
+            casos = obtener_casos_medico_supabase(identificador_medico, modulo_asignado)
+    
+            if casos:
+                with st.container():
+                    col1, col2, col3, col4, col5, col6, col7 = st.columns([0.8, 2.2, 1.6, 1.1, 0.8, 1, 1])
+
+                    with col1:
+                        st.markdown("**Clave**")
+                    with col2:
+                        st.markdown("**Nombre del caso**")
+                    with col3:
+                        st.markdown("**Área**")
+                    with col4:
+                        st.markdown("**Fecha Actualizado**")
+                    with col5:
+                        st.markdown("**Editar**")
+                    with col6:
+                        st.markdown("**Eliminar**")
+                    with col7:
+                        st.markdown("**Descargar**")
+            
+                    st.markdown("---")
+            
+                    for caso in casos:
+                        col1, col2, col3, col4, col5, col6, col7 = st.columns([0.8, 2.2, 1.6, 1.1, 0.8, 1, 1])
+                
+                        data_paciente = caso.get('data', {})
+                        nombre_caso = data_paciente.get('nombre_caso') or 'Sin nombre'
+                
+                        with col1:
+                            st.markdown(f"{caso['clave_caso']}")
+                        with col2:
+                            st.markdown(f'<span style="font-size: 12px; color: #626779;">{nombre_caso}</span>', unsafe_allow_html=True)
+                        with col3:
+                            st.markdown(f"{caso['especialidad']}")
+                        with col4:
+                            fecha_raw = caso.get('fecha_actualizacion', '')
+                            fecha_formateada = formatear_fecha_inteligente(fecha_raw)
+                            st.markdown(f"{fecha_formateada}")
+                        with col5:
+                            with st.container(key=f"contenedor_boton_editar_{caso['clave_caso']}"):
+                                if st.button("Editar", key=f"editar_{caso['clave_caso']}", use_container_width=True):
+                                    from escenas.crear_caso.utils import iniciar_modo_editar
+                                    exito = iniciar_modo_editar(caso['clave_caso'])
+                                    if exito:
+                                        st.session_state['pagina'] = 'editar_caso_paso_1'
+                                        st.rerun()
+                                    else:
+                                        st.error(f"No se pudo cargar el caso {caso['clave_caso']} para editar")
+                        with col6:
+                            with st.container(key=f"contenedor_boton_eliminar_{caso['clave_caso']}"):
+                                with st.popover("Eliminar", use_container_width=True):
+                                    st.warning(f"¿Eliminar caso '{data_paciente.get('nombre', caso['clave_caso'])}'?")
+                                    col_si, col_no = st.columns(2)
+                                    with col_si:
+                                        if st.button("Sí", key=f"confirmar_si_{caso['clave_caso']}", use_container_width=True):
+                                            exito, mensaje = eliminar_caso_supabase(caso['clave_caso'])
+                                            if exito:
+                                                st.success("Caso eliminado")
+                                                st.rerun()
+                                            else:
+                                                st.error(mensaje)
+                                    with col_no:
+                                        if st.button("No", key=f"confirmar_no_{caso['clave_caso']}", use_container_width=True):
+                                            st.rerun()
+                
+                        with col7:
+                            with st.container(key=f"contenedor_boton_pdf_{caso['clave_caso']}"):
+                                # Generar PDF al hacer clic (lazy)
+                                if st.button("PDF", key=f"pdf_{caso['clave_caso']}", use_container_width=True):
+                                    with st.spinner("Generando PDF..."):
+                                        try:
+                                            info_caso = cargar_info_caso(caso['clave_caso'])
+                                            if not info_caso:
+                                                st.error("No se pudo cargar la información del caso")
+                                            else:
+                                                pdf_buffer = generar_pdf_caso(caso['clave_caso'], info_caso)
+                                                st.session_state[f'pdf_bytes_{caso["clave_caso"]}'] = pdf_buffer.getvalue()
+                                                st.session_state[f'pdf_ready_{caso["clave_caso"]}'] = True
+                                                st.rerun()
+                                        except Exception as e:
+                                            st.error(f"Error generando PDF: {e}")
+                        
+                                # Mostrar botón de descarga si el PDF ya está listo
+                                if st.session_state.get(f'pdf_ready_{caso["clave_caso"]}', False):
+                                    st.download_button(
+                                        label="⬇ Descargar",
+                                        data=st.session_state[f'pdf_bytes_{caso["clave_caso"]}'],
+                                        file_name=f"{caso['clave_caso']}_{data_paciente.get('nombre_caso', 'caso').replace(' ', '_')}.pdf",
+                                        mime="application/pdf",
+                                        key=f"download_{caso['clave_caso']}",
+                                        use_container_width=True,
+                                    )
+                
+                        st.markdown("---")
+            else:
+                st.info("No tienes casos creados. Presiona '+ Añadir caso' para crear uno.")
    
     # Sidebar
     with st.sidebar:
@@ -694,4 +698,4 @@ def subir_imagen_supabase(archivo_subido, clave_caso, nombre_estudio):
         
     except Exception as e:
         print(f"❌ Error al subir imagen: {e}")
-        return None
+        return None

@@ -49,6 +49,8 @@ aplicar_migraciones()
 if 'autenticado' not in st.session_state:
     st.session_state['autenticado'] = False
 
+from components.boton_refrescar import boton_refrescar
+
 # CSS global
 st.markdown("""
 <style>
@@ -147,6 +149,10 @@ if not st.session_state['autenticado']:
 
 # Si está autenticado, mostrar la escena correspondiente
 else:
+    # Botón Refrescar (todos los roles): recarga datos sin cerrar la sesión
+    _c_esp, _c_ref = st.columns([8, 1])
+    with _c_ref:
+        boton_refrescar()
     pagina = st.session_state.get('pagina', 'inicio_estudiante')
     
     # Durante el examen del estudiante no se puede cerrar sesión (también oculta un botón "viejo"

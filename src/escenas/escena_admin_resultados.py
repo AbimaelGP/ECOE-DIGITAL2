@@ -21,7 +21,17 @@ NOMBRES_AREAS = {
 def obtener_resultados_estudiantes_dinamico():
     if not supabase: return [], []
     try:
-        response = supabase.table("usuarios").select("*").eq("tipo_usuario", "estudiante").execute()
+        from utils.lectura_masiva import leer_tabla
+        usuarios = leer_tabla("usuarios", "*", {"tipo_usuario": "estudiante"})
+        # Actividad de TODOS los estudiantes en una consulta (antes: una por estudiante y área)
+        actividad_por_estudiante_area = {}
+        try:
+            for a in leer_tabla("actividad_estudiante"):
+                actividad_por_estudiante_area.setdefault(
+                    (a.get("matricula"), str(a.get("modulo_actual"))), []
+                ).append(a)
+        except Exception as e:
+            print(f"No se pudo leer actividad_estudiante: {e}")
         
         areas_activas = set()
         try:
@@ -46,7 +56,7 @@ def obtener_resultados_estudiantes_dinamico():
         areas_ordenadas = sorted(list(areas_activas))
         
         resultados = []
-        for user in response.data:
+        for user in usuarios:
             matricula = user["identificador"]
             fila = {"Matrícula": matricula, "Alumno": user["nombre"], "Estatus": "Pendiente"}
             nota_est = notas.get(matricula, {})
@@ -60,9 +70,9 @@ def obtener_resultados_estudiantes_dinamico():
                 calif_val = f"{nota_area:.1f}" if nota_area is not None else ""
                 
                 try:
-                    r_mod = supabase.table("actividad_estudiante").select("*").eq("matricula", matricula).eq("modulo_actual", area_id).execute()
-                    if r_mod.data:
-                        regs = sorted(r_mod.data, key=lambda x: x.get("hora_inicio_sesion", ""))
+                    regs_area = actividad_por_estudiante_area.get((matricula, str(area_id)), [])
+                    if regs_area:
+                        regs = sorted(regs_area, key=lambda x: x.get("hora_inicio_sesion", ""))
                         if regs[0].get("hora_inicio_sesion") and regs[-1].get("hora_ultima_actividad"):
                             h_ini = datetime.fromisoformat(regs[0]["hora_inicio_sesion"].replace('Z', '+00:00'))
                             h_fin = datetime.fromisoformat(regs[-1]["hora_ultima_actividad"].replace('Z', '+00:00'))
