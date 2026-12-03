@@ -143,6 +143,7 @@ def mostrar():
     
     with col_btn2:
         if st.button("Regresar", use_container_width=True, key="btn_regresar"):
+            st.session_state['admin_tabs'] = 'Examen y Circuitos'   # volver a esa pestaña
             st.session_state['pagina'] = 'admin'
             st.rerun()
     

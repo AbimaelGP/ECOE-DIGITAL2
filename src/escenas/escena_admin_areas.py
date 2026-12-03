@@ -402,6 +402,32 @@ def _valor_guardable(campo, v):
     t = _celda(v)
     return t or None
 
+CAMPOS_GRUPO_ESTUDIANTE = ['clave_acceso', 'circuito_asignado', 'fecha_examen', 'hora_inicio', 'hora_fin']
+
+
+def actualizar_estudiantes_en_grupo(matriculas, cambios):
+    """Pone los mismos datos (`cambios`: {campo: valor}) a varios estudiantes.
+    Devuelve (ok, mensaje)."""
+    if not supabase: return False, "Supabase no conectado"
+    invalidos = [c for c in cambios if c not in CAMPOS_GRUPO_ESTUDIANTE]
+    if invalidos: return False, f"Campo no válido: {', '.join(invalidos)}"
+    if not matriculas or not cambios: return False, "No hay nada que cambiar"
+    actualizados = 0
+    try:
+        lista = list(matriculas)
+        for i in range(0, len(lista), 100):   # en bloques, para no hacer URLs enormes
+            r = supabase.table("perfiles_estudiantes").update(cambios).in_("matricula", lista[i:i + 100]).execute()
+            actualizados += len(r.data or [])
+    except Exception as e:
+        return False, f"Error: {e}"
+    from utils.lectura_masiva import vaciar_memo
+    vaciar_memo()
+    if actualizados < len(matriculas):
+        return False, (f"Solo se actualizaron {actualizados} de {len(matriculas)} estudiantes "
+                       "(revisa que tengan perfil o las políticas RLS de perfiles_estudiantes).")
+    return True, f"Se actualizaron {actualizados} estudiantes"
+
+
 def actualizar_campo_estudiante_supabase(matricula, campo, valor):
     if not supabase: return False, "Supabase no conectado"
     if campo not in ['numero_estudiante', 'circuito_asignado', 'fecha_examen', 'hora_inicio', 'hora_fin']: return False, f"Campo {campo} no valido"
@@ -431,6 +457,34 @@ TABLAS_ESTUDIANTE = [
 ]
 
 
+BUCKET_EVALUACIONES = "casos_clinicos"
+
+
+def _ruta_storage_desde_url(url):
+    """'https://…/storage/v1/object/public/casos_clinicos/evaluaciones/X.pdf?…' → 'evaluaciones/X.pdf'."""
+    from urllib.parse import unquote
+    marca = f"/object/public/{BUCKET_EVALUACIONES}/"
+    url = str(url or "")
+    if marca not in url:
+        return None
+    return unquote(url.split(marca, 1)[1].split("?", 1)[0]) or None
+
+
+def _borrar_pdfs_storage(urls):
+    """Borra del Storage los PDF de evaluación. Devuelve un aviso (texto) o "" si todo bien."""
+    rutas = [r for r in (_ruta_storage_desde_url(u) for u in urls) if r]
+    if not rutas:
+        return ""
+    try:
+        borrados = supabase.storage.from_(BUCKET_EVALUACIONES).remove(rutas) or []
+    except Exception as e:
+        return f"no se pudieron borrar sus PDF del Storage ({e})"
+    if len(borrados) < len(rutas):
+        return (f"solo se borraron {len(borrados)} de {len(rutas)} PDF del Storage "
+                "(revisa las políticas de borrado del bucket casos_clinicos)")
+    return ""
+
+
 def obtener_datos_respaldo_estudiante(matricula):
     """Lee todos los registros del estudiante en cada tabla (para el respaldo)."""
     datos = {}
@@ -447,28 +501,31 @@ def obtener_datos_respaldo_estudiante(matricula):
     return datos
 
 
-def generar_respaldo_estudiante_zip(matricula):
-    """ZIP con respaldo.json (todas las tablas) + los PDF de evaluación si se pueden descargar."""
+def generar_respaldo_estudiantes_zip(matriculas):
+    """ZIP con una carpeta por estudiante: <matrícula>/respaldo.json (todas las tablas)
+    + <matrícula>/evaluaciones/*.pdf (si se pueden descargar)."""
     import json, zipfile, requests
-    datos = obtener_datos_respaldo_estudiante(matricula)
-    respaldo = {
-        "matricula": matricula,
-        "generado": ahora_local().isoformat(),
-        "tablas": datos,
-    }
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as z:
-        z.writestr("respaldo.json", json.dumps(respaldo, ensure_ascii=False, indent=2, default=str))
-        for i, ev in enumerate(datos.get("evaluaciones_pdf", []), 1):
-            url = ev.get("url_pdf")
-            if not url:
-                continue
-            try:
-                r = requests.get(url, timeout=15)
-                r.raise_for_status()
-                z.writestr(f"evaluaciones/evaluacion_{i}.pdf", r.content)
-            except Exception as e:
-                print(f"⚠️ Respaldo: no se pudo descargar {url}: {e}")
+        for matricula in matriculas:
+            datos = obtener_datos_respaldo_estudiante(matricula)
+            respaldo = {
+                "matricula": matricula,
+                "generado": ahora_local().isoformat(),
+                "tablas": datos,
+            }
+            carpeta = str(matricula).replace("/", "_").replace("\\", "_")
+            z.writestr(f"{carpeta}/respaldo.json", json.dumps(respaldo, ensure_ascii=False, indent=2, default=str))
+            for i, ev in enumerate(datos.get("evaluaciones_pdf", []), 1):
+                url = ev.get("url_pdf")
+                if not url:
+                    continue
+                try:
+                    r = requests.get(url, timeout=15)
+                    r.raise_for_status()
+                    z.writestr(f"{carpeta}/evaluaciones/evaluacion_{i}.pdf", r.content)
+                except Exception as e:
+                    print(f"⚠️ Respaldo: no se pudo descargar {url}: {e}")
     return buffer.getvalue()
 
 
@@ -477,14 +534,25 @@ def eliminar_estudiante_supabase(matricula):
     Deep delete manual (sin ON DELETE CASCADE): borra al estudiante de cada tabla
     en el orden de TABLAS_ESTUDIANTE. Si falla una tabla obligatoria se detiene
     ANTES de llegar a perfiles_estudiantes/usuarios.
+    También borra del Storage los PDF de evaluación (después de borrar sus registros).
     """
     if not supabase: return False, "Supabase no conectado"
     if not matricula: return False, "Matrícula vacía"
+    # URLs de sus PDF antes de borrar los registros que las guardan
+    try:
+        urls_pdf = [e.get("url_pdf") for e in (supabase.table("evaluaciones_pdf").select("url_pdf")
+                    .eq("matricula", matricula).execute().data or [])]
+    except Exception:
+        urls_pdf = []
     resumen = []
+    aviso_storage = ""
     for tabla, columna, obligatoria in TABLAS_ESTUDIANTE:
         try:
             r = supabase.table(tabla).delete().eq(columna, matricula).execute()
             resumen.append(f"{tabla}: {len(r.data or [])}")
+            if tabla == "evaluaciones_pdf":
+                aviso_storage = _borrar_pdfs_storage(urls_pdf)
+                resumen.append(f"PDF en Storage: {len(urls_pdf)}")
         except Exception as e:
             if obligatoria:
                 hecho = ", ".join(resumen) or "nada"
@@ -499,6 +567,8 @@ def eliminar_estudiante_supabase(matricula):
             return False, "Supabase no permitió borrar el usuario (revisa las políticas RLS de la tabla usuarios)."
     except Exception:
         pass
+    if aviso_storage:
+        return True, f"Estudiante {matricula} eliminado, pero {aviso_storage}"
     return True, f"Estudiante {matricula} eliminado por completo (registros borrados → {', '.join(resumen)})"
 
 def generar_nombre_archivo_estudiantes():
@@ -507,10 +577,139 @@ def generar_nombre_archivo_estudiantes():
     return f"estudiantes-ecoe-{ahora.year}-{sufijo}.xlsx"
 
 
+# ==================== ACCIONES EN GRUPO (ESTUDIANTES) ====================
+
+def _acciones_estudiantes_seleccionados(marcados, estudiantes, opciones_circuito, reiniciar_tabla):
+    """Panel que aparece al seleccionar estudiantes: cambiar datos en grupo o eliminarlos."""
+    from components.seleccion_masiva import codigo_confirmado
+    nombres = {str(e["matricula"]): e.get("nombre") or "" for e in estudiantes}
+    st.markdown("---")
+    st.markdown(f"**{len(marcados)} estudiante(s) seleccionado(s)**")
+    tab_editar, tab_eliminar = st.tabs(["Cambiar datos", "Eliminar"])
+
+    # --- Cambiar los mismos datos a todos los seleccionados ---
+    with tab_editar:
+        st.caption("Marca los datos que quieres cambiar; los demás se quedan como están. "
+                   "Si marcas fecha u hora y la dejas vacía, ese dato se borra.")
+        cambios, faltan = {}, []
+        c1, c2 = st.columns([1, 3])
+        if c1.checkbox("Clave de acceso", key="grp_est_chk_clave"):
+            clave = c2.text_input("Nueva clave de acceso", key="grp_est_clave", label_visibility="collapsed",
+                                  placeholder="Nueva clave de acceso").strip()
+            if clave: cambios["clave_acceso"] = clave
+            else: faltan.append("la clave de acceso")
+        c1, c2 = st.columns([1, 3])
+        if c1.checkbox("Circuito", key="grp_est_chk_circuito"):
+            if opciones_circuito:
+                circ = c2.selectbox("Circuito", ["Sin circuito"] + opciones_circuito, key="grp_est_circuito",
+                                    label_visibility="collapsed")
+                cambios["circuito_asignado"] = None if circ == "Sin circuito" else circ
+            else:
+                circ = c2.text_input("Circuito", key="grp_est_circuito_txt", label_visibility="collapsed").strip()
+                cambios["circuito_asignado"] = circ or None
+        c1, c2 = st.columns([1, 3])
+        if c1.checkbox("Fecha de examen", key="grp_est_chk_fecha"):
+            f = c2.date_input("Fecha de examen", value=None, format="DD/MM/YYYY", key="grp_est_fecha",
+                              label_visibility="collapsed")
+            cambios["fecha_examen"] = f.strftime("%Y-%m-%d") if f else None
+        c1, c2 = st.columns([1, 3])
+        if c1.checkbox("Hora de inicio", key="grp_est_chk_inicio"):
+            h = c2.time_input("Hora de inicio", value=None, step=300, key="grp_est_inicio",
+                              label_visibility="collapsed")
+            cambios["hora_inicio"] = h.strftime("%H:%M") if h else None
+        c1, c2 = st.columns([1, 3])
+        if c1.checkbox("Hora de fin", key="grp_est_chk_fin"):
+            h = c2.time_input("Hora de fin", value=None, step=300, key="grp_est_fin",
+                              label_visibility="collapsed")
+            cambios["hora_fin"] = h.strftime("%H:%M") if h else None
+
+        if faltan:
+            st.warning("Escribe " + ", ".join(faltan) + " o desmarca la casilla.")
+        if st.button(f"Aplicar a {len(marcados)} estudiante(s)", key="grp_est_aplicar", type="primary",
+                     disabled=not cambios or bool(faltan)):
+            with st.spinner("Guardando..."):
+                ok, msg = actualizar_estudiantes_en_grupo(marcados, cambios)
+            if ok:
+                st.session_state["msg_tabla_estudiantes"] = msg
+                reiniciar_tabla("est")
+                st.rerun()
+            else:
+                st.error(msg)
+
+    # --- Eliminar a los seleccionados ---
+    with tab_eliminar:
+        st.markdown("Se eliminarán estos estudiantes **con todos sus datos** (historial de chat, respuestas, "
+                    "evaluaciones y sus PDF, calificaciones, progreso, perfil y usuario). No se puede deshacer.")
+        st.dataframe(
+            pd.DataFrame({"Matrícula": marcados, "Nombre": [nombres.get(m, "") for m in marcados]}),
+            hide_index=True, use_container_width=True, height=min(38 + 35 * len(marcados), 300),
+        )
+
+        # 1) Respaldo (.zip) con una carpeta por estudiante
+        firma = tuple(sorted(marcados))
+        zip_guardado = st.session_state.get("grp_est_zip")
+        if zip_guardado and zip_guardado[0] != firma:
+            zip_guardado = None
+            st.session_state.pop("grp_est_zip", None)
+        descargado = st.session_state.get("grp_est_zip_descargado") == firma
+
+        st.markdown("**1. Respaldo**")
+        if not zip_guardado:
+            if st.button("Generar respaldo (.zip)", key="grp_est_generar_zip"):
+                with st.spinner("Generando respaldo..."):
+                    st.session_state["grp_est_zip"] = (firma, generar_respaldo_estudiantes_zip(marcados))
+                st.rerun()
+        else:
+            def _marcar_descargado():
+                st.session_state["grp_est_zip_descargado"] = firma
+            st.download_button(
+                "Descargar respaldo (.zip)" + (" ✓" if descargado else ""),
+                data=zip_guardado[1],
+                file_name=f"respaldo_estudiantes_{ahora_local().strftime('%Y%m%d_%H%M')}.zip",
+                mime="application/zip", key="grp_est_descargar_zip", on_click=_marcar_descargado,
+            )
+        sin_respaldo = st.checkbox("No guardar respaldo de alumnos eliminados", key=f"grp_est_sin_zip_{hash(firma)}")
+        respaldo_listo = descargado or sin_respaldo
+        if not respaldo_listo:
+            st.caption("Descarga el respaldo o marca la casilla para poder eliminar.")
+
+        # 2) Código de confirmación
+        st.markdown("**2. Confirmación**")
+        codigo_ok = codigo_confirmado("grp_est", marcados)
+
+        if st.button(f"Eliminar {len(marcados)} estudiante(s)", key="grp_est_eliminar", type="primary",
+                     disabled=not (respaldo_listo and codigo_ok)):
+            eliminados, errores, avisos = [], [], []
+            barra = st.progress(0.0, text="Eliminando...")
+            for n, matricula in enumerate(marcados, 1):
+                exito, mensaje = eliminar_estudiante_supabase(matricula)
+                if not exito:
+                    errores.append(mensaje)
+                else:
+                    eliminados.append(matricula)
+                    if "pero" in mensaje:
+                        avisos.append(mensaje)
+                barra.progress(n / len(marcados), text=f"Eliminando... {n}/{len(marcados)}")
+            from utils.lectura_masiva import vaciar_memo
+            vaciar_memo()
+            partes = []
+            if eliminados:
+                partes.append(f"Se eliminaron {len(eliminados)} estudiante(s): {', '.join(eliminados)}.")
+            if avisos:
+                partes.append("Avisos: " + " | ".join(avisos))
+            if errores:
+                partes.append(f"No se pudieron eliminar {len(errores)}: " + " | ".join(errores))
+            st.session_state["msg_eliminar_estudiante"] = (
+                "warning" if (avisos or errores) else "success", " ".join(partes))
+            for k in ("grp_est_zip", "grp_est_zip_descargado"):
+                st.session_state.pop(k, None)
+            reiniciar_tabla("est")
+            st.rerun()
+
+
 # ==================== RENDERIZADO DE LA PESTAÑA ====================
 
-def mostrar():
-    st.markdown("""
+_CSS_AREAS = """
     <style>
         .section-title { color: #252A38; font-family: 'Poppins'; font-size: 24px; font-weight: 600; margin-top: 1.5rem; margin-bottom: 1rem; border-left: 4px solid #70257E; padding-left: 1rem; }
         .card-title { color: #252A38; font-family: 'Poppins'; font-size: 18px; font-weight: 600; margin-bottom: 1rem; }
@@ -533,7 +732,17 @@ def mostrar():
         /* Barra azul del circuito */
         .circuito-nombre { background-color: #70257E; color: #FFFFFF; padding: 10px 16px; border-radius: 8px 0 0 8px; text-align: left; font-size: 16px; font-weight: 500; }
     </style>
-    """, unsafe_allow_html=True)
+"""
+
+
+def css():
+    """Estilos de las pestañas Estudiantes y Examen y Circuitos."""
+    st.markdown(_CSS_AREAS, unsafe_allow_html=True)
+
+
+def mostrar_estudiantes():
+    """Pestaña «Estudiantes» del administrador."""
+    css()
 
     st.markdown('<div class="section-title">Gestión de Estudiantes</div>', unsafe_allow_html=True)
     tab_lista, tab_crear, tab_importar = st.tabs(["Lista de Estudiantes", "Crear Estudiante", "Importar y Exportar"])
@@ -555,9 +764,15 @@ def mostrar():
             except Exception:
                 opciones_circuito = None
             
+            from components.seleccion_masiva import (
+                agregar_columna_seleccion, reiniciar_tabla, seleccionados, COLUMNA_SEL
+            )
+            st.caption("Marca la casilla ✓ de uno o varios estudiantes para cambiarles datos a la vez o eliminarlos.")
+            df_tabla, key_tabla, config_sel = agregar_columna_seleccion(df_estudiantes, "est")
             df_editado = st.data_editor(
-                df_estudiantes, use_container_width=True, hide_index=True,
+                df_tabla, use_container_width=True, hide_index=True, key=key_tabla,
                 column_config={
+                    COLUMNA_SEL: config_sel,
                     "matricula": "Matrícula", "nombre": "Nombre Completo", "clave_acceso": "Clave Acceso",
                     "numero_estudiante": st.column_config.NumberColumn("Número Estudiante"), "circuito_asignado": (st.column_config.SelectboxColumn("Circuito", options=opciones_circuito)
                                           if opciones_circuito else "Circuito"),
@@ -591,45 +806,14 @@ def mostrar():
                         st.session_state["msg_tabla_estudiantes"] = "Cambios guardados correctamente"; st.rerun()
                     elif not cambios_realizados: st.info("No se detectaron cambios")
             
-            st.markdown("---")
-            col_eliminar1, col_eliminar2 = st.columns([1, 2])
             if st.session_state.get("msg_eliminar_estudiante"):
-                st.success(st.session_state.pop("msg_eliminar_estudiante"))
-            with col_eliminar1:
-                matricula_eliminar = st.selectbox("Seleccionar matrícula para eliminar", options=[e["matricula"] for e in estudiantes], key="eliminar_matricula")
-                
-                # 1) Respaldo opcional antes de borrar
-                clave_resp = f"respaldo_zip_{matricula_eliminar}"
-                if st.button("Generar respaldo de sus datos", use_container_width=True, key="btn_generar_respaldo_est"):
-                    with st.spinner("Generando respaldo..."):
-                        st.session_state[clave_resp] = generar_respaldo_estudiante_zip(matricula_eliminar)
-                if st.session_state.get(clave_resp):
-                    st.download_button(
-                        "Descargar respaldo (.zip)",
-                        data=st.session_state[clave_resp],
-                        file_name=f"respaldo_{matricula_eliminar}_{ahora_local().strftime('%Y%m%d_%H%M')}.zip",
-                        mime="application/zip",
-                        use_container_width=True,
-                        key="btn_descargar_respaldo_est",
-                    )
-            with col_eliminar2:
-                st.caption("Se borrará TODO lo del estudiante: historial de chat, respuestas, "
-                           "evaluaciones, calificaciones, progreso, perfil y usuario. No se puede deshacer.")
-                # 2) Doble confirmación: checkbox + escribir la matrícula
-                seguro = st.checkbox(f"Estoy seguro de eliminar a {matricula_eliminar} y todos sus datos",
-                                     key=f"chk_seguro_eliminar_{matricula_eliminar}")
-                confirmacion = st.text_input("Escribe la matrícula para confirmar",
-                                             key=f"txt_confirmar_eliminar_{matricula_eliminar}")
-                listo = seguro and confirmacion.strip() == str(matricula_eliminar)
-                if st.button("Eliminar Estudiante", use_container_width=True, disabled=not listo,
-                             key="btn_eliminar_estudiante"):
-                    with st.spinner("Eliminando registros..."):
-                        exito, mensaje = eliminar_estudiante_supabase(matricula_eliminar)
-                    if exito:
-                        st.session_state.pop(clave_resp, None)
-                        st.session_state["msg_eliminar_estudiante"] = mensaje
-                        st.rerun()
-                    else: st.error(mensaje)
+                tipo_msg, texto_msg = st.session_state.pop("msg_eliminar_estudiante")
+                (st.success if tipo_msg == "success" else st.warning)(texto_msg)
+            
+            # ===== Acciones con los seleccionados =====
+            marcados = seleccionados(df_editado, "matricula")
+            if marcados:
+                _acciones_estudiantes_seleccionados(marcados, estudiantes, opciones_circuito, reiniciar_tabla)
         else:
             st.info("No hay estudiantes registrados")
     
@@ -713,9 +897,12 @@ def mostrar():
                     with pd.ExcelWriter(buffer, engine='openpyxl') as writer: df_exportar.to_excel(writer, index=False, sheet_name='Estudiantes')
                     st.download_button("Confirmar descarga", buffer.getvalue(), generar_nombre_archivo_estudiantes(), key="btn_confirmar_descarga_estudiantes")
         else: st.info("No hay estudiantes registrados para exportar")
-    
-    st.markdown("<hr>", unsafe_allow_html=True)
-    
+
+
+def mostrar_examen_circuitos():
+    """Pestaña «Examen y Circuitos» del administrador."""
+    css()
+
     # ==================== GESTIÓN DE EXAMEN ====================
     st.markdown('<div class="section-title">Gestión de Examen</div>', unsafe_allow_html=True)
     

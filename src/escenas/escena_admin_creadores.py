@@ -86,6 +86,81 @@ def eliminar_medico_supabase(identificador):
     except Exception as e:
         return False, f"Error: {str(e)}"
 
+def actualizar_medicos_en_grupo(identificadores, cambios):
+    """Pone los mismos datos (`cambios`: {campo: valor}) a varios creadores. Devuelve (ok, mensaje)."""
+    if not supabase: return False, "Supabase no conectado"
+    invalidos = [c for c in cambios if c not in ("modulo_asignado", "circuito_asignado")]
+    if invalidos: return False, f"Campo no válido: {', '.join(invalidos)}"
+    if not identificadores or not cambios: return False, "No hay nada que cambiar"
+    actualizados = 0
+    try:
+        lista = list(identificadores)
+        for i in range(0, len(lista), 100):
+            r = supabase.table("perfiles_medicos").update(cambios).in_("identificador", lista[i:i + 100]).execute()
+            actualizados += len(r.data or [])
+    except Exception as e:
+        return False, f"Error: {e}"
+    if actualizados < len(identificadores):
+        return False, (f"Solo se actualizaron {actualizados} de {len(identificadores)} creadores "
+                       "(revisa las políticas RLS de perfiles_medicos).")
+    return True, f"Se actualizaron {actualizados} creadores"
+
+
+def _acciones_medicos_seleccionados(marcados, meds, hay_circuito, reiniciar_tabla):
+    """Panel que aparece al seleccionar creadores: cambiar datos en grupo o eliminarlos."""
+    from components.seleccion_masiva import codigo_confirmado
+    nombres = {str(m["identificador"]): m.get("nombre") or "" for m in meds}
+    st.markdown("---")
+    st.markdown(f"**{len(marcados)} creador(es) seleccionado(s)**")
+    tab_editar, tab_eliminar = st.tabs(["Cambiar datos", "Eliminar"])
+
+    with tab_editar:
+        st.caption("Marca los datos que quieres cambiar; los demás se quedan como están.")
+        cambios = {}
+        c1, c2 = st.columns([1, 3])
+        if c1.checkbox("Área asignada", key="grp_med_chk_area"):
+            cambios["modulo_asignado"] = c2.selectbox("Área asignada", obtener_lista_modulos(),
+                                                      key="grp_med_area", label_visibility="collapsed")
+        if hay_circuito:
+            c1, c2 = st.columns([1, 3])
+            if c1.checkbox("Circuito (evaluador)", key="grp_med_chk_circuito"):
+                circ = c2.selectbox("Circuito (evaluador)", obtener_lista_circuitos(),
+                                    key="grp_med_circuito", label_visibility="collapsed")
+                cambios["circuito_asignado"] = None if circ in (None, "", "Todos") else circ
+        if st.button(f"Aplicar a {len(marcados)} creador(es)", key="grp_med_aplicar", type="primary",
+                     disabled=not cambios):
+            ok, msg = actualizar_medicos_en_grupo(marcados, cambios)
+            if ok:
+                st.session_state["msg_tabla_medicos"] = ("success", msg)
+                reiniciar_tabla("med")
+                st.rerun()
+            else:
+                st.error(msg)
+
+    with tab_eliminar:
+        st.markdown("Se eliminarán estos creadores (su perfil y su usuario). "
+                    "**Los casos que crearon no se borran.** No se puede deshacer.")
+        st.dataframe(
+            pd.DataFrame({"ID": marcados, "Nombre": [nombres.get(m, "") for m in marcados]}),
+            hide_index=True, use_container_width=True, height=min(38 + 35 * len(marcados), 300),
+        )
+        codigo_ok = codigo_confirmado("grp_med", marcados)
+        if st.button(f"Eliminar {len(marcados)} creador(es)", key="grp_med_eliminar", type="primary",
+                     disabled=not codigo_ok):
+            eliminados, errores = [], []
+            for ident in marcados:
+                ok, msg = eliminar_medico_supabase(ident)
+                (eliminados.append(ident) if ok else errores.append(f"{ident}: {msg}"))
+            partes = []
+            if eliminados:
+                partes.append(f"Se eliminaron {len(eliminados)} creador(es): {', '.join(eliminados)}.")
+            if errores:
+                partes.append(f"No se pudieron eliminar {len(errores)}: " + " | ".join(errores))
+            st.session_state["msg_tabla_medicos"] = ("warning" if errores else "success", " ".join(partes))
+            reiniciar_tabla("med")
+            st.rerun()
+
+
 def generar_nombre_archivo_medicos():
     ahora = datetime.now()
     sufijo = "a" if 1 <= ahora.month <= 6 else "b"
@@ -225,11 +300,18 @@ def mostrar():
             hay_circuito = columna_circuito_disponible()
             columnas_lista = ["identificador", "nombre", "modulo_asignado"] + (["circuito_asignado"] if hay_circuito else [])
             df_m = pd.DataFrame(meds)[columnas_lista]
+            from components.seleccion_masiva import (
+                agregar_columna_seleccion, reiniciar_tabla, seleccionados, COLUMNA_SEL
+            )
+            st.caption("Marca la casilla ✓ de uno o varios creadores para cambiarles datos a la vez o eliminarlos.")
+            df_m_tabla, key_tabla_med, config_sel = agregar_columna_seleccion(df_m, "med")
             df_m_ed = st.data_editor(
-                df_m, 
+                df_m_tabla, 
                 use_container_width=True, 
                 hide_index=True, 
+                key=key_tabla_med,
                 column_config={
+                    COLUMNA_SEL: config_sel,
                     "identificador": st.column_config.TextColumn("ID", width="small", disabled=True),
                     "nombre": st.column_config.TextColumn("Nombre", width="large"),
                     "modulo_asignado": st.column_config.SelectboxColumn("Área Asignada", width="medium", options=obtener_lista_modulos()),
@@ -237,7 +319,10 @@ def mostrar():
                 }
             )
             
-            col_guardar, _ = st.columns([1, 3])
+            col_guardar, col_msg_med = st.columns([1, 3])
+            if st.session_state.get("msg_tabla_medicos"):
+                tipo_msg, texto_msg = st.session_state.pop("msg_tabla_medicos")
+                (col_msg_med.success if tipo_msg == "success" else col_msg_med.warning)(texto_msg)
             with col_guardar:
                 if st.button("Guardar cambios", use_container_width=True, key="btn_guardar_cambios_medicos"):
                     cambios = False
@@ -252,13 +337,10 @@ def mostrar():
                     if cambios: st.success("Guardado"); st.rerun()
                     else: st.info("No hay cambios")
             
-            st.markdown("---")
-            col_del_med, _ = st.columns([1, 2])
-            with col_del_med:
-                med_del = st.selectbox("Eliminar creador", [m["identificador"] for m in meds])
-                if st.button("Eliminar Creador"): 
-                    eliminar_medico_supabase(med_del)
-                    st.rerun()
+            # ===== Acciones con los seleccionados =====
+            marcados_med = seleccionados(df_m_ed, "identificador")
+            if marcados_med:
+                _acciones_medicos_seleccionados(marcados_med, meds, hay_circuito, reiniciar_tabla)
         else: 
             st.info("No hay creadores registrados")
     

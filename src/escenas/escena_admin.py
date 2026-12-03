@@ -99,7 +99,8 @@ def _mostrar():
     
     # Pestañas principales
     nombres_tabs = [
-        "Áreas", 
+        "Estudiantes",
+        "Examen y Circuitos",
         "Creadores de Casos", 
         "Resultados y Estadísticas", 
         "Evaluación",
@@ -107,17 +108,25 @@ def _mostrar():
     ]
     if _TABS_PEREZOSAS:
         # Solo se ejecuta la pestaña abierta: cada clic (p. ej. "Cerrar" del modal
-        # de circuitos) ya no recalcula las 5 pestañas.
+        # de circuitos) ya no recalcula todas las pestañas.
         tabs = st.tabs(nombres_tabs, key="admin_tabs", on_change="rerun")
     else:
         tabs = st.tabs(nombres_tabs)
-    tab_areas, tab_creadores, tab_resultados, tab_evaluacion, tab_confiabilidad = tabs
-    
-    with tab_areas:
-        if _pestana_abierta(tab_areas):
-            escena_admin_areas.mostrar()
+    (tab_estudiantes, tab_examen, tab_creadores, tab_resultados,
+     tab_evaluacion, tab_confiabilidad) = tabs
+
+    # (Antes era una sola pestaña "Áreas"; ahora se divide en dos)
+    with tab_estudiantes:
+        if _pestana_abierta(tab_estudiantes):
+            escena_admin_areas.mostrar_estudiantes()
         else:
-            _inyectar_css_pestana_cerrada(escena_admin_areas)
+            escena_admin_areas.css()
+
+    with tab_examen:
+        if _pestana_abierta(tab_examen):
+            escena_admin_areas.mostrar_examen_circuitos()
+        else:
+            escena_admin_areas.css()
         
     with tab_creadores:
         if _pestana_abierta(tab_creadores):

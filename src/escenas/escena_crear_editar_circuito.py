@@ -141,6 +141,7 @@ def mostrar():
             for k in [f'preview_caso_{i}', f'caso_seleccionado_clave_{i}', f'mostrar_casos_mod_{i}', f'ultima_especialidad_{i}', f'esp_mod_{i}', f'caso_mod_{i}']:
                 if k in st.session_state: del st.session_state[k]
         if 'caso_para_modal' in st.session_state: del st.session_state['caso_para_modal']
+        st.session_state['admin_tabs'] = 'Examen y Circuitos'   # volver a esa pestaña
         st.session_state['pagina'] = 'admin'
         st.rerun()
 
@@ -257,6 +258,7 @@ def mostrar():
                     if k in st.session_state: del st.session_state[k]
             if 'nombre_circuito_actual' in st.session_state: del st.session_state['nombre_circuito_actual']
             if 'caso_para_modal' in st.session_state: del st.session_state['caso_para_modal']
+            st.session_state['admin_tabs'] = 'Examen y Circuitos'   # volver a esa pestaña
             st.session_state['pagina'] = 'admin'
             st.rerun()
             
@@ -290,6 +292,7 @@ def mostrar():
                             if k in st.session_state: del st.session_state[k]
                     if 'nombre_circuito_actual' in st.session_state: del st.session_state['nombre_circuito_actual']
                     if 'caso_para_modal' in st.session_state: del st.session_state['caso_para_modal']
+                    st.session_state['admin_tabs'] = 'Examen y Circuitos'   # volver a esa pestaña
                     st.session_state['pagina'] = 'admin'
                     st.rerun()
                 else: st.error(mensaje)
