@@ -43,6 +43,10 @@ MODALIDADES = {
 }
 
 _RUTA_DESCRIPTORES = Path(__file__).resolve().parent / "evaluador" / "rubrica_niveles.json"
+# Versión RESUMIDA de la rúbrica: solo la usa el PDF del caso (impresión).
+# Se lee directo del Word, así que basta con editar ese archivo para cambiar el PDF.
+_RUTA_RUBRICA_RESUMIDA = Path(__file__).resolve().parent / "evaluador" / "rubrica_general_resumida.docx"
+_CACHE_RESUMIDA = {"mtime": None, "datos": {}}
 
 
 # ===================== UTILIDADES =====================
@@ -119,8 +123,8 @@ def _descriptores():
         return {}
 
 
-def _descriptores_para(dominio, texto):
-    d = _descriptores()
+def _buscar_descriptores(d, dominio, texto):
+    """Descriptores de la competencia en el diccionario `d`, o None."""
     clave = f"{dominio}|{texto}"
     if clave in d:
         return d[clave]
@@ -133,12 +137,57 @@ def _descriptores_para(dominio, texto):
             mejor, puntaje = v, s
     if mejor and puntaje >= 0.6:
         return mejor
-    return [f"Desempeño {n.lower()} en la competencia." for n, _, _ in NIVELES]
+    return None
 
 
-def competencias_de_caso(caso_o_lista):
+def _descriptores_para(dominio, texto):
+    return (_buscar_descriptores(_descriptores(), dominio, texto)
+            or [f"Desempeño {n.lower()} en la competencia." for n, _, _ in NIVELES])
+
+
+def _leer_rubrica_docx(ruta):
+    """{"Dominio|Competencia": [5 descriptores]} a partir de las tablas del Word
+    (columnas: Competencia, Dominio, Preformal, Receptivo, Resolutivo, Autónomo, Estratégico)."""
+    try:
+        import docx
+        documento = docx.Document(str(ruta))
+    except Exception as e:
+        print(f"⚠️ No se pudo leer la rúbrica resumida ({ruta}): {e}")
+        return {}
+    datos = {}
+    for tabla in documento.tables:
+        for fila in tabla.rows:
+            celdas, vistas = [], set()
+            for celda in fila.cells:            # las celdas combinadas se repiten: tomar una vez
+                if id(celda._tc) in vistas:
+                    continue
+                vistas.add(id(celda._tc))
+                celdas.append(" ".join(celda.text.split()))
+            if len(celdas) < 7 or celdas[0].lower().startswith("competencia"):
+                continue
+            if all(x.isdigit() for x in celdas[2:] if x):   # fila de puntajes 1..10
+                continue
+            datos[f"{celdas[0]}|{celdas[1]}"] = celdas[2:7]
+    return datos
+
+
+def _descriptores_resumidos():
+    """Rúbrica resumida (se vuelve a leer si el Word cambia)."""
+    try:
+        mtime = _RUTA_RUBRICA_RESUMIDA.stat().st_mtime
+    except OSError:
+        return {}
+    if _CACHE_RESUMIDA["mtime"] != mtime:
+        _CACHE_RESUMIDA["datos"] = _leer_rubrica_docx(_RUTA_RUBRICA_RESUMIDA)
+        _CACHE_RESUMIDA["mtime"] = mtime
+    return _CACHE_RESUMIDA["datos"]
+
+
+def competencias_de_caso(caso_o_lista, resumida=False):
     """Devuelve la lista de criterios del formulario a partir del caso
-    (fila de casos_clinicos) o de la lista competencias_seleccionadas."""
+    (fila de casos_clinicos) o de la lista competencias_seleccionadas.
+    resumida=True: descriptores de la rúbrica resumida (solo para el PDF);
+    si alguna competencia no está ahí, se usa la descripción completa."""
     if isinstance(caso_o_lista, dict):
         lista = _a_json(caso_o_lista.get("rubrica_competencias"), [])
     else:
@@ -154,7 +203,8 @@ def competencias_de_caso(caso_o_lista):
             "categoria": c.get("categoria", ""),
             "dominio": dominio,
             "texto": texto,
-            "niveles": _descriptores_para(dominio, texto),
+            "niveles": ((_buscar_descriptores(_descriptores_resumidos(), dominio, texto) if resumida else None)
+                        or _descriptores_para(dominio, texto)),
         })
     return criterios
 

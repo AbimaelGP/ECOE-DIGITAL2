@@ -109,7 +109,9 @@ def obtener_casos_para_admin():
 
 
 def _mostrar_tab_casos(meds):
-    from components.modal_ver_caso_admin import abrir_caso_admin, mostrar_modal_ver_caso_admin
+    from components.abrir_pdf_pestana import (
+        instalar_apertura_en_clic, mostrar_pdf_en_pestana, mostrar_error_en_pestana
+    )
     from utils.casos import formatear_fecha_inteligente
 
     if st.session_state.get("aviso_admin_casos"):
@@ -138,13 +140,16 @@ def _mostrar_tab_casos(meds):
         return (not busqueda or busqueda in texto) and (esp == "Todas" or c.get("especialidad") == esp)
 
     filtrados = [c for c in casos if _coincide(c)]
+    # "Ver caso" abre una pestaña nueva en el mismo clic; ahí se carga el PDF al terminar
+    instalar_apertura_en_clic("admin_ver_caso_")
     st.caption(f"{len(filtrados)} de {len(casos)} casos")
 
     pesos = [1, 3, 1.6, 1.4, 1.6, 1.1, 1, 1]
     enc = st.columns(pesos)
     for col, titulo in zip(enc, ["Clave", "Nombre del caso", "Especialidad", "Tipo", "Creador", "Actualizado", "", ""]):
         if titulo:
-            col.markdown(f"**{titulo}**")
+            col.markdown(f'<span style="font-size: 14px; font-weight: bold;">{titulo}</span>', unsafe_allow_html=True)
+    caso_pdf = None
     for c in filtrados:
         clave = c.get("clave_caso", "")
         cols = st.columns(pesos)
@@ -155,8 +160,7 @@ def _mostrar_tab_casos(meds):
         cols[4].markdown(nombres_medicos.get(c.get("responsable"), c.get("responsable") or "—"))
         cols[5].markdown(formatear_fecha_inteligente(c.get("fecha_actualizacion")) if c.get("fecha_actualizacion") else "—")
         if cols[6].button("Ver caso", key=f"admin_ver_caso_{clave}", use_container_width=True):
-            abrir_caso_admin(clave)
-            st.rerun()
+            caso_pdf = clave
         if cols[7].button("Editar", key=f"admin_editar_caso_{clave}", use_container_width=True):
             # Mismo flujo de 5 pasos que usa el médico; el caso sigue siendo de su autor
             from escenas.crear_caso.utils import iniciar_modo_editar
@@ -166,7 +170,21 @@ def _mostrar_tab_casos(meds):
             else:
                 st.error(f"No se pudo cargar el caso {clave} para editar")
 
-    mostrar_modal_ver_caso_admin()
+    if caso_pdf:
+        with st.spinner(f"Generando PDF del caso {caso_pdf}..."):
+            try:
+                from utils.casos import cargar_info_caso
+                from utils.pdf_caso import generar_pdf_caso
+                info_caso = cargar_info_caso(caso_pdf)
+                if not info_caso:
+                    raise ValueError(f"No se pudo cargar el caso {caso_pdf}.")
+                pdf = generar_pdf_caso(caso_pdf, info_caso).getvalue()
+            except Exception as e:
+                pdf = None
+                st.error(f"Error generando el PDF de {caso_pdf}: {e}")
+                mostrar_error_en_pestana(f"No se pudo generar el PDF de {caso_pdf}: {e}")
+        if pdf:
+            mostrar_pdf_en_pestana(pdf, f"{caso_pdf} - {info_caso.get('nombre_caso') or 'Caso clínico'}")
 
 
 def mostrar():
@@ -343,7 +361,8 @@ def mostrar():
                         key="btn_confirmar_descarga_medicos"
                     )
         else:
-            st.info("No hay creadores registrados para exportar")
+            st.info("No hay creadores registrados para exportar")
+
 
     # --- PESTAÑA CASOS ---
     with tab_casos:

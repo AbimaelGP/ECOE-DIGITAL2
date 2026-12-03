@@ -247,8 +247,7 @@ def mostrar():
                 "Indicaciones generales para el actor (opcional)",
                 value=caso.get('guion_paciente', ''),
                 height=100,
-                placeholder="Ej: quién es el paciente, su actitud y cómo debe responder. "
-                            "Lo que escribas a partir de \"Exploración física\" no se imprime en el libreto.",
+                placeholder="Ej: quién es el paciente, su actitud y cómo debe responder.",
                 key="paso3_guion"
             )
             st.markdown("---")
@@ -392,7 +391,7 @@ def mostrar_selector_sprite_paso3():
     sprites = obtener_sprites_disponibles()
     
     st.markdown("### Selecciona la imagen del paciente")
-    st.caption(f"Elige el sprite que mejor represente al paciente ({len(sprites)} disponibles)")
+    st.caption(f"Elige la imagen que mejor represente al paciente.")
 
     if not sprites:
         st.warning("No se encontraron imágenes en la carpeta sprites/todos/ de Supabase Storage.")
@@ -407,7 +406,6 @@ def mostrar_selector_sprite_paso3():
                 st.image(sprite['url'], width=80)
             except:
                 st.write("🖼️")
-            st.caption(sprite.get('nombre', ''))
 
             if st.button("Seleccionar", key=f"sprite_sel_paso3_{idx}"):
                 st.session_state.sprite_seleccionado = sprite['url']
@@ -415,4 +413,4 @@ def mostrar_selector_sprite_paso3():
                 st.rerun()
             
             if st.session_state.get('sprite_seleccionado') == sprite['url']:
-                st.markdown("Seleccionado")
+                st.markdown("Seleccionado")
