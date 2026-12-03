@@ -3,12 +3,11 @@
 Genera un PDF con la información completa de un caso clínico.
 
 Estructura (en este orden):
-  1. Listado de competencias seleccionadas al crear el caso
-  2. Portada: metadatos (nombre, clave, especialidad, fecha) + circuito
-  3. Datos del caso / paciente + indicaciones
-  4. Estudios (anexos): laboratorio e imágenes
-  5. Libreto / guión del paciente, seguido de las preguntas de evaluación
-  6. Tabla de la rúbrica con niveles de desempeño + Observaciones Generales
+  1. Datos técnicos del caso (una hoja) + leyenda "Documento generado el ..."
+  2. Datos del paciente (encabezado "Clave - Circuito") + indicaciones del caso
+  3. Estudios del caso: uno por hoja (nombre del estudio y su tabla o imagen)
+  4. Libreto (solo Paciente Estandarizado) y preguntas de evaluación
+  5. Rúbrica de evaluación (versión resumida) + hoja de Observaciones Generales
 
 Tipografía: Arial si está instalada en el sistema; si no, Helvetica
 (equivalente métrico). Todo el texto a 12 pt (pie de página a 8 pt).
@@ -25,6 +24,7 @@ from reportlab.lib import colors
 from reportlab.lib.pagesizes import LETTER
 from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
 from reportlab.lib.units import cm
+from reportlab.lib.enums import TA_JUSTIFY, TA_RIGHT, TA_CENTER
 from reportlab.lib.fonts import addMapping
 from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfbase.ttfonts import TTFont
@@ -115,11 +115,13 @@ def _estilos():
         ),
         "cuerpo": ParagraphStyle(
             "cuerpo", parent=s["BodyText"], fontName=FUENTE,
-            fontSize=TAM_TEXTO, textColor=GRIS_TEXTO, leading=LEADING, spaceAfter=8
+            fontSize=TAM_TEXTO, textColor=GRIS_TEXTO, leading=LEADING, spaceAfter=8,
+            alignment=TA_JUSTIFY,
         ),
         "cuerpo_grande": ParagraphStyle(
             "cuerpo_grande", parent=s["BodyText"], fontName=FUENTE,
-            fontSize=TAM_TEXTO, textColor=GRIS_TEXTO, leading=LEADING, spaceAfter=8
+            fontSize=TAM_TEXTO, textColor=GRIS_TEXTO, leading=LEADING, spaceAfter=8,
+            alignment=TA_JUSTIFY,
         ),
         "caption": ParagraphStyle(
             "caption", parent=s["BodyText"], fontName=FUENTE_ITALIC,
@@ -197,21 +199,21 @@ def _obtener_circuitos_del_caso(clave_caso):
         return None
 
 
-def _agregar_en_pares(story, bloques, encabezado=None):
-    """Agrega los bloques de dos en dos con KeepTogether, para que cada
-    página tenga al menos 2 estudios juntos (salvo el último si son impares).
-    `encabezado` (títulos) se pega al primer par para que no quede solo."""
-    encabezado = list(encabezado or [])
-    if not bloques:
-        story.extend(encabezado)
-        return
-    for i in range(0, len(bloques), 2):
-        par = bloques[i]
-        if i + 1 < len(bloques):
-            par = par + bloques[i + 1]
-        if i == 0:
-            par = encabezado + par
-        story.append(KeepTogether(par))
+def _nombre_responsable(identificador):
+    """Nombre completo del médico responsable (perfiles_medicos); si no se
+    encuentra, el identificador tal cual."""
+    if not identificador:
+        return "—"
+    try:
+        from utils.supabase_client import supabase
+        if supabase:
+            r = supabase.table("perfiles_medicos").select("nombre_completo") \
+                .eq("identificador", identificador).execute().data
+            if r and r[0].get("nombre_completo"):
+                return r[0]["nombre_completo"]
+    except Exception as e:
+        print(f"⚠️ No se pudo obtener el nombre del responsable {identificador}: {e}")
+    return identificador
 
 
 def _seccion(titulo, estilos):
@@ -237,38 +239,34 @@ def _texto_pdf(texto):
     return escape(str(texto or "").strip()).replace("\n", "<br/>")
 
 
-def _cortar_antes_de_exploracion(texto):
-    """Devuelve el texto hasta antes de "Exploración física" (sin importar
-    mayúsculas ni acentos). Si no aparece, devuelve el texto completo."""
-    import re
-    import unicodedata
-    texto = str(texto or "")
-    sin_acentos = "".join(
-        c for c in unicodedata.normalize("NFD", texto) if unicodedata.category(c) != "Mn"
-    )
-    # NFD sin marcas conserva la misma longitud que el original para letras latinas
-    if len(sin_acentos) != len(texto):
-        return texto.strip()
-    m = re.search(r"exploracion\s+fisica", sin_acentos, flags=re.IGNORECASE)
-    return (texto[:m.start()] if m else texto).strip()
+def _parrafos_pdf(texto, estilo):
+    """Un Paragraph por línea del texto: así un bloque largo fluye a la
+    siguiente hoja en lugar de saltar completo y dejar la hoja medio vacía.
+    Solo la última línea conserva el espacio inferior del estilo."""
+    lineas = str(texto or "").strip().split("\n") or [""]
+    pegado = ParagraphStyle(estilo.name + "_linea", parent=estilo, spaceBefore=0, spaceAfter=0)
+    final = ParagraphStyle(estilo.name + "_final", parent=estilo, spaceBefore=0)
+    return [Paragraph(_texto_pdf(l) or "&nbsp;", final if i == len(lineas) - 1 else pegado)
+            for i, l in enumerate(lineas)]
 
 
-def _lineas_para_escribir(ancho, renglones=5, alto_renglon=0.8 * cm):
-    """Espacio en blanco con renglones para que el docente escriba a mano."""
+def _lineas_para_escribir(ancho, renglones=16, alto_renglon=0.65 * cm):
+    """Renglones para escribir a mano (solo líneas, sin recuadro).
+    Ajustado para que ocupe aprox. 1/4 de hoja."""
     t = Table([[""]] * renglones, colWidths=[ancho], rowHeights=[alto_renglon] * renglones)
     t.setStyle(TableStyle([
-        ("LINEBELOW", (0, 0), (-1, -1), 0.4, colors.HexColor("#BFC3CC")),
-        ("BOX", (0, 0), (-1, -1), 0.6, colors.HexColor("#D1D5DB")),
+        ("LINEBELOW", (0, 0), (-1, -1), 0.5, colors.HexColor("#9CA3AF")),
     ]))
     return t
 
 
 def _seccion_rubricas(info_caso, estilos, ancho):
     """
-    Sección final (inicia en página nueva) con la tabla completa de cada
-    rúbrica: criterio + 5 niveles de desempeño con su descriptor, igual que
-    el formulario del médico evaluador. Al final, un solo recuadro grande de
-    "Observaciones Generales" para escribir a mano.
+    Sección final (inicia en página nueva) con la tabla de cada rúbrica:
+    criterio + 5 niveles de desempeño. Usa la RÚBRICA RESUMIDA
+    (utils/evaluador/rubrica_general_resumida.docx) para que quepan al menos
+    3 competencias por hoja; si falta alguna, usa la descripción completa.
+    Al final, una hoja de "Observaciones Generales" con renglones.
     """
     rubrica = info_caso.get("rubrica_competencias", []) or []
     if not rubrica:
@@ -276,7 +274,7 @@ def _seccion_rubricas(info_caso, estilos, ancho):
 
     # Import local: evaluacion_dual importa streamlit/supabase
     from utils.evaluacion_dual import competencias_de_caso, NIVELES
-    criterios = competencias_de_caso(rubrica)
+    criterios = competencias_de_caso(rubrica, resumida=True)
     if not criterios:
         return []
 
@@ -286,23 +284,41 @@ def _seccion_rubricas(info_caso, estilos, ancho):
     th_rango = ParagraphStyle("rub_rango", fontName=FUENTE, fontSize=TAM_TEXTO,
                               textColor=colors.white, leading=LEADING, alignment=1)
     td = ParagraphStyle("rub_td", fontName=FUENTE, fontSize=TAM_TEXTO,
-                        textColor=GRIS_TEXTO, leading=LEADING)
+                        textColor=GRIS_TEXTO, leading=LEADING - 0.5)
     estilo_dom = ParagraphStyle("rub_dom", fontName=FUENTE_BOLD, fontSize=TAM_TEXTO,
                                 textColor=MORADO, leading=LEADING, spaceAfter=1)
     estilo_crit = ParagraphStyle("rub_crit", fontName=FUENTE_BOLD, fontSize=TAM_TEXTO,
-                                 textColor=GRIS_TEXTO, leading=LEADING, spaceAfter=4)
+                                 textColor=GRIS_TEXTO, leading=LEADING, spaceAfter=4,
+                                 alignment=TA_JUSTIFY)
     estilo_puntaje = ParagraphStyle("rub_puntaje", fontName=FUENTE_BOLD, fontSize=TAM_TEXTO,
                                     textColor=GRIS_TEXTO, leading=LEADING, spaceBefore=3)
     estilo_obs = ParagraphStyle("rub_obs", fontName=FUENTE_BOLD, fontSize=TAM_TEXTO,
                                 textColor=GRIS_TEXTO, leading=LEADING, spaceBefore=6, spaceAfter=4)
 
-    flows = [PageBreak(), _seccion("Rúbricas de evaluación", estilos), Paragraph(
-        "Rúbrica General (5 niveles, escala 1–10) aplicada a cada competencia del caso. "
-        "Al final hay un espacio para Observaciones Generales.",
+    # "Evaluador" en la esquina superior derecha de la primera hoja de rúbricas
+    estilo_evaluador = ParagraphStyle("rub_evaluador", fontName=FUENTE_BOLD, fontSize=TAM_TEXTO,
+                                      textColor=colors.black, leading=LEADING, alignment=TA_RIGHT)
+    # (en el mismo renglón que el título para no restar espacio a las rúbricas)
+    encabezado = Table(
+        [[_seccion("Rúbricas de evaluación", estilos),
+          Paragraph("Evaluador: _________________________", estilo_evaluador)]],
+        colWidths=[ancho * 0.45, ancho * 0.55]
+    )
+    encabezado.setStyle(TableStyle([
+        ("VALIGN", (0, 0), (-1, -1), "BOTTOM"),
+        ("LEFTPADDING", (0, 0), (-1, -1), 0),
+        ("RIGHTPADDING", (0, 0), (-1, -1), 0),
+        ("TOPPADDING", (0, 0), (-1, -1), 0),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 0),
+    ]))
+    flows = [PageBreak(), encabezado, Paragraph(
+        "Rúbrica General (5 niveles, escala 1–10) aplicada a cada competencia del caso.",
         estilos["caption"]
-    ), Spacer(1, 0.3 * cm)]
+    ), Spacer(1, 0.2 * cm)]
 
     ancho_col = ancho / len(NIVELES)
+    
+    # Recorremos todas las competencias
     for n, c in enumerate(criterios, 1):
         descriptores = list(c.get("niveles") or [])
         descriptores += [""] * (len(NIVELES) - len(descriptores))
@@ -332,14 +348,18 @@ def _seccion_rubricas(info_caso, estilos, ancho):
             Paragraph(_texto_pdf(c.get("texto")), estilo_crit),
             tabla,
             Paragraph("Puntaje: ______", estilo_puntaje),
-            Spacer(1, 0.4 * cm),
+            Spacer(1, 0.3 * cm),
         ]
+        
+        # Agregamos la competencia (sin las observaciones dentro del KeepTogether)
         flows.append(KeepTogether(bloque))
+        
+        # Si es la última competencia, agregamos las observaciones justo después
+        if n == len(criterios):
+            flows.append(Spacer(1, 0.2 * cm))
+            flows.append(Paragraph("Observaciones Generales", estilo_obs))
+            flows.append(_lineas_para_escribir(ancho, renglones=5, alto_renglon=0.65 * cm))
 
-    flows.append(KeepTogether([
-        Paragraph("Observaciones Generales", estilo_obs),
-        _lineas_para_escribir(ancho, renglones=12, alto_renglon=0.9 * cm),
-    ]))
     return flows
 
 
@@ -398,83 +418,12 @@ def generar_pdf_caso(clave_caso, info_caso):
     story = []
 
     # ============================================================
-    # 1) LISTADO DE COMPETENCIAS (formato agrupado: BÁSICAS / ESPECÍFICAS)
-    # ============================================================
-    rubrica = info_caso.get("rubrica_competencias", []) or []
-    if rubrica:
-        story.append(_seccion("Competencias evaluadas", estilos))
-        # Identificación del caso en la hoja de competencias (va separada del resto)
-        story.append(Paragraph(
-            f'Caso: <b>{_texto_pdf(info_caso.get("nombre_caso") or "(Sin nombre de caso)")}</b>'
-            f' &nbsp;|&nbsp; Clave: <b>{_texto_pdf(clave_caso)}</b>',
-            estilos["cuerpo"]
-        ))
-        story.append(Paragraph(
-            "Competencias del perfil de egreso que se evalúan con este caso clínico.",
-            estilos["caption"]
-        ))
-        story.append(Spacer(1, 0.2 * cm))
-
-        # Agrupar por categoría (BÁSICAS / ESPECÍFICAS) → subcategoría
-        agrupadas = {}
-        for comp in rubrica:
-            cat = comp.get("categoria", "SIN CATEGORÍA")
-            sub = comp.get("subcategoria", "General")
-            agrupadas.setdefault(cat, {}).setdefault(sub, []).append(comp.get("texto", ""))
-
-        for categoria, subcategorias in agrupadas.items():
-            cat_parr = Paragraph(
-                f'<b>{_texto_pdf(categoria)}</b>',
-                ParagraphStyle("cat", fontName=FUENTE_BOLD, fontSize=TAM_TEXTO,
-                               textColor=colors.white, leading=LEADING)
-            )
-            tabla_cat = Table([[cat_parr]], colWidths=[doc.width])
-            tabla_cat.setStyle(TableStyle([
-                ("BACKGROUND", (0, 0), (-1, -1), MORADO),
-                ("LEFTPADDING", (0, 0), (-1, -1), 10),
-                ("RIGHTPADDING", (0, 0), (-1, -1), 10),
-                ("TOPPADDING", (0, 0), (-1, -1), 4),
-                ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
-            ]))
-            story.append(tabla_cat)
-            story.append(Spacer(1, 0.1 * cm))
-
-            for subcategoria, textos in subcategorias.items():
-                story.append(Paragraph(
-                    f'<b>{_texto_pdf(subcategoria)}</b>',
-                    ParagraphStyle("sub", fontName=FUENTE_BOLD, fontSize=TAM_TEXTO,
-                                   textColor=MORADO, leading=LEADING, spaceBefore=3, spaceAfter=2,
-                                   keepWithNext=1)
-                ))
-                for texto in textos:
-                    story.append(Paragraph(
-                        f'• {_texto_pdf(texto)}',
-                        ParagraphStyle("item", fontName=FUENTE, fontSize=TAM_TEXTO,
-                                       textColor=GRIS_TEXTO, leading=LEADING,
-                                       leftIndent=12, spaceAfter=1)
-                    ))
-            story.append(Spacer(1, 0.2 * cm))
-        # El listado de competencias va en su propia hoja, separado del resto
-        story.append(PageBreak())
-
-    # ============================================================
-    # 2) PORTADA DEL CASO: METADATOS + CIRCUITO
+    # 1) DATOS TÉCNICOS DEL CASO (una hoja)
     # ============================================================
     nombre_caso = info_caso.get("nombre_caso") or "(Sin nombre de caso)"
-    story.append(Paragraph("Caso Clínico", estilos["caption"]))
-    story.append(Paragraph(nombre_caso, estilos["titulo"]))
-
-    especialidad = info_caso.get("especialidad", "No especificada")
-    story.append(Paragraph(
-        f'<font color="#626779">Clave: <b>{clave_caso}</b> &nbsp;|&nbsp; '
-        f'Especialidad: <b>{especialidad}</b></font>',
-        estilos["cuerpo"]
-    ))
-    story.append(Spacer(1, 0.3 * cm))
-
-    # ===== TABLA DE METADATOS =====
-    tipo_caso = info_caso.get("tipo_caso", "—")
-    responsable = info_caso.get("responsable", "—") or "—"
+    especialidad = info_caso.get("especialidad") or "No especificada"
+    tipo_caso = info_caso.get("tipo_caso") or "—"
+    responsable = _nombre_responsable(info_caso.get("responsable"))
     fecha_formateada = _formatear_fecha(info_caso.get("fecha_actualizacion", ""))
     circuitos_caso = _obtener_circuitos_del_caso(clave_caso)
     if circuitos_caso is None:
@@ -482,7 +431,11 @@ def generar_pdf_caso(clave_caso, info_caso):
     elif circuitos_caso:
         circuito_texto = ", ".join(circuitos_caso)
     else:
-        circuito_texto = "No pertenece a ningún circuito"
+        circuito_texto = "Sin circuito asignado"
+
+    story.append(Paragraph("Caso Clínico", estilos["caption"]))
+    story.append(Paragraph(_texto_pdf(nombre_caso), estilos["titulo"]))
+    story.append(_seccion("Datos técnicos del caso", estilos))
 
     meta_label_style = ParagraphStyle(
         "meta_label", fontName=FUENTE_BOLD, fontSize=TAM_TEXTO,
@@ -492,94 +445,88 @@ def generar_pdf_caso(clave_caso, info_caso):
         "meta_valor", fontName=FUENTE, fontSize=TAM_TEXTO,
         textColor=GRIS_TEXTO, leading=LEADING
     )
-
+    filas_meta = [
+        ("Nombre del caso", nombre_caso),
+        ("Clave", clave_caso),
+        ("Especialidad", especialidad),
+        ("Última actualización", fecha_formateada),
+        ("Tipo de caso", tipo_caso),
+        ("Responsable", responsable),
+        ("Circuito", circuito_texto),
+    ]
     tabla_meta = Table(
-        [
-            [
-                Paragraph("TIPO DE CASO", meta_label_style),
-                Paragraph("RESPONSABLE", meta_label_style),
-                Paragraph("ÚLTIMA ACTUALIZACIÓN", meta_label_style),
-            ],
-            [
-                Paragraph(str(tipo_caso), meta_valor_style),
-                Paragraph(str(responsable), meta_valor_style),
-                Paragraph(fecha_formateada, meta_valor_style),
-            ],
-            [Paragraph("CIRCUITO", meta_label_style), "", ""],
-            [Paragraph(_texto_pdf(circuito_texto), meta_valor_style), "", ""],
-        ],
-        colWidths=[doc.width / 3] * 3,
+        [[Paragraph(_texto_pdf(etq).upper(), meta_label_style), Paragraph(_texto_pdf(val), meta_valor_style)]
+         for etq, val in filas_meta],
+        colWidths=[doc.width * 0.32, doc.width * 0.68],
     )
     tabla_meta.setStyle(TableStyle([
-        ("BACKGROUND", (0, 0), (-1, 0), MORADO),
-        ("BACKGROUND", (0, 1), (-1, 1), colors.HexColor("#F8F4F9")),
-        ("SPAN", (0, 2), (-1, 2)),
-        ("SPAN", (0, 3), (-1, 3)),
-        ("BACKGROUND", (0, 2), (-1, 2), MORADO),
-        ("BACKGROUND", (0, 3), (-1, 3), colors.HexColor("#F8F4F9")),
+        ("BACKGROUND", (0, 0), (0, -1), MORADO),
+        ("ROWBACKGROUNDS", (1, 0), (1, -1), [colors.white, colors.HexColor("#F8F4F9")]),
         ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
-        ("ALIGN", (0, 0), (-1, -1), "LEFT"),
         ("LEFTPADDING", (0, 0), (-1, -1), 8),
         ("RIGHTPADDING", (0, 0), (-1, -1), 8),
-        ("TOPPADDING", (0, 0), (-1, -1), 6),
-        ("BOTTOMPADDING", (0, 0), (-1, -1), 6),
+        ("TOPPADDING", (0, 0), (-1, -1), 7),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 7),
         ("BOX", (0, 0), (-1, -1), 0.5, colors.HexColor("#D1D5DB")),
         ("INNERGRID", (0, 0), (-1, -1), 0.3, colors.HexColor("#D1D5DB")),
     ]))
     story.append(tabla_meta)
-    story.append(Spacer(1, 0.4 * cm))
 
+    # Leyenda de generación (antes iba al final del documento)
+    story.append(Spacer(1, 0.6 * cm))
+    story.append(Paragraph(
+        f'Documento generado el '
+        f'{datetime.now(ZoneInfo("America/Mexico_City")).strftime("%d/%m/%Y %H:%M")} '
+        f'— Clave del caso: {_texto_pdf(clave_caso)}',
+        estilos["caption"]
+    ))
 
     # ============================================================
-    # 3) DATOS DEL CASO / PACIENTE + INDICACIONES (continúa tras la portada)
+    # 2) DATOS DEL PACIENTE (hoja nueva)
     # ============================================================
-
+    story.append(PageBreak())
+    # Encabezado: Clave del caso - Circuito asignado
+    story.append(Paragraph(
+        f"{_texto_pdf(clave_caso)} - {_texto_pdf(circuito_texto)}",
+        ParagraphStyle("enc_paciente", fontName=FUENTE_BOLD, fontSize=TAM_TEXTO, leading=LEADING,
+                       textColor=colors.HexColor("#6B7280"), spaceAfter=6, alignment=TA_RIGHT)
+    ))
     story.append(_seccion("Datos del paciente", estilos))
 
-    sprite_flow = _crear_imagen(info_caso.get("sprite_url"), 4 * cm, 5 * cm)
+    # Subtítulos de los datos del paciente en negro (más contraste que el texto gris)
+    label_paciente = ParagraphStyle("label_paciente", parent=estilos["label"], textColor=colors.black)
+    edad = info_caso.get("edad", "—")
+    edad_txt = f"{edad} años" if str(edad).isdigit() else (edad or "—")
+    # Nombre, Edad y Sexo en una sola línea
+    linea_id = Paragraph(
+        f'<font color="#000000"><b>Nombre:</b></font> {_texto_pdf(info_caso.get("nombre") or "—")} &nbsp;&nbsp;|&nbsp;&nbsp; '
+        f'<font color="#000000"><b>Edad:</b></font> {_texto_pdf(edad_txt)} &nbsp;&nbsp;|&nbsp;&nbsp; '
+        f'<font color="#000000"><b>Sexo:</b></font> {_texto_pdf(info_caso.get("sexo") or "—")}',
+        ParagraphStyle("linea_id", parent=estilos["cuerpo"], spaceAfter=6, alignment=0)
+    )
+    motivo = [Paragraph("Motivo de consulta", label_paciente),
+              Paragraph(_texto_pdf(info_caso.get("motivo_consulta") or "—"), estilos["cuerpo"])]
 
-    datos_izq = []
-    for lbl, val in [
-        ("Nombre", info_caso.get("nombre", "—")),
-        ("Edad", f'{info_caso.get("edad", "—")} años'
-         if str(info_caso.get("edad", "")).isdigit() else info_caso.get("edad", "—")),
-        ("Sexo", info_caso.get("sexo", "—")),
-        ("Motivo de consulta", info_caso.get("motivo_consulta", "—")),
-    ]:
-        datos_izq += _campo(lbl, val, estilos)
-
+    sprite_flow = _crear_imagen(info_caso.get("sprite_url"), 2.4 * cm, 2.8 * cm)
     if sprite_flow:
-        tabla_paciente = Table(
-            [[sprite_flow, datos_izq]],
-            colWidths=[5 * cm, doc.width - 5 * cm]
-        )
+        ancho_sprite = 2.9 * cm
+        tabla_paciente = Table([[sprite_flow, [linea_id] + motivo]],
+                               colWidths=[ancho_sprite, doc.width - ancho_sprite])
         tabla_paciente.setStyle(TableStyle([
             ("VALIGN", (0, 0), (-1, -1), "TOP"),
             ("LEFTPADDING", (0, 0), (-1, -1), 0),
             ("RIGHTPADDING", (0, 0), (-1, -1), 0),
+            ("TOPPADDING", (0, 0), (-1, -1), 0),
         ]))
         story.append(tabla_paciente)
     else:
-        story.extend(datos_izq)
+        story.extend([linea_id] + motivo)
 
-    story.append(Spacer(1, 0.3 * cm))
-    story.append(Paragraph("Descripción", estilos["label"]))
-    story.append(Paragraph(
-        info_caso.get("descripcion", "—").replace("\n", "<br/>"),
-        estilos["cuerpo"]
-    ))
-    story.append(Spacer(1, 0.2 * cm))
-    story.append(Paragraph("Antecedentes", estilos["label"]))
-    story.append(Paragraph(
-        info_caso.get("antecedentes", "—").replace("\n", "<br/>"),
-        estilos["cuerpo"]
-    ))
-    story.append(Spacer(1, 0.2 * cm))
-    story.append(Paragraph("Medicamentos actuales", estilos["label"]))
-    story.append(Paragraph(
-        info_caso.get("medicamentos_actuales", "—").replace("\n", "<br/>"),
-        estilos["cuerpo"]
-    ))
+    for etiqueta, campo in (("Descripción", "descripcion"), ("Antecedentes", "antecedentes"),
+                            ("Medicamentos actuales", "medicamentos_actuales")):
+        story.append(Spacer(1, 0.15 * cm))
+        story.append(Paragraph(etiqueta, label_paciente))
+        story.extend(_parrafos_pdf(info_caso.get(campo) or "—", estilos["cuerpo"]))
 
     # ===== INSTRUCCIONES AL ESTUDIANTE (misma hoja del paciente) =====
     instrucciones = info_caso.get("instrucciones", {}) or {}
@@ -587,10 +534,7 @@ def generar_pdf_caso(clave_caso, info_caso):
     if instrucciones_caso:
         story.append(Spacer(1, 0.6 * cm))
         story.append(_seccion("Indicaciones del caso", estilos))
-        story.append(Paragraph(
-            instrucciones_caso.replace("\n", "<br/>"),
-            estilos["cuerpo_grande"]
-        ))
+        story.extend(_parrafos_pdf(instrucciones_caso, estilos["cuerpo_grande"]))
 
     # ============================================================
     # 4) ESTUDIOS (ANEXOS): valores + imágenes
@@ -608,122 +552,91 @@ def generar_pdf_caso(clave_caso, info_caso):
     }
 
     if estudios_valores or estudios_imagen:
-        story.append(Spacer(1, 0.4 * cm))
-        # Títulos del anexo: se pegan al primer par de estudios
-        encabezado_anexo = [
-            _seccion("Anexo: Estudios del caso", estilos),
-            Paragraph("Resultados de laboratorio e imágenes adjuntas al caso.", estilos["caption"]),
-        ]
-
+        # Un estudio por hoja: nombre del estudio y debajo su tabla o imagen
         estilo_titulo_estudio = ParagraphStyle(
             "titulo_estudio", fontName=FUENTE_BOLD, fontSize=TAM_TEXTO, leading=LEADING,
-            textColor=GRIS_TEXTO, spaceBefore=4, spaceAfter=4,
+            textColor=MORADO, spaceAfter=8,
         )
+        th_style = ParagraphStyle(
+            "th_val_gris", fontName=FUENTE_BOLD, fontSize=TAM_TEXTO,
+            textColor=colors.white, leading=LEADING
+        )
+        td_style = ParagraphStyle(
+            "td_val_gris", fontName=FUENTE, fontSize=TAM_TEXTO,
+            textColor=GRIS_TEXTO, leading=LEADING
+        )
+        GRIS_ENCABEZADO = colors.HexColor("#4B5563")  # Gris pizarra oscuro
+        GRIS_FILA = colors.HexColor("#F3F4F6")        # Gris muy claro
+        GRIS_BORDE = colors.HexColor("#D1D5DB")       # Gris medio para bordes
 
-        # ===== 1) ESTUDIOS DE VALORES =====
-        if estudios_valores:
-            encabezado_anexo.append(Paragraph(
-                "Estudios de laboratorio",
-                ParagraphStyle("anexo_sub", fontName=FUENTE_BOLD, fontSize=TAM_TEXTO, leading=LEADING,
-                               textColor=MORADO, spaceBefore=4, spaceAfter=4, keepWithNext=1)
-            ))
-
-            # Estilos para la tabla sobria (escala de grises)
-            th_style = ParagraphStyle(
-                "th_val_gris", fontName=FUENTE_BOLD, fontSize=TAM_TEXTO,
-                textColor=colors.white, leading=LEADING
-            )
-            td_style = ParagraphStyle(
-                "td_val_gris", fontName=FUENTE, fontSize=TAM_TEXTO,
-                textColor=GRIS_TEXTO, leading=LEADING
-            )
-            GRIS_ENCABEZADO = colors.HexColor("#4B5563")  # Gris pizarra oscuro
-            GRIS_FILA = colors.HexColor("#F3F4F6")        # Gris muy claro
-            GRIS_BORDE = colors.HexColor("#D1D5DB")       # Gris medio para bordes
-
-            bloques_valores = []
-            for nombre_estudio, datos in estudios_valores.items():
-                parametros = datos.get("parametros", {}) or {}
-                if not parametros:
-                    continue
-
-                # Tabla: Parámetro | Resultado | Unidad
-                tabla_data = [[
-                    Paragraph("Parámetro", th_style),
-                    Paragraph("Resultado", th_style),
-                    Paragraph("Unidad", th_style),
-                ]]
-                for param_nombre, param_data in parametros.items():
-                    if isinstance(param_data, dict):
-                        valor = param_data.get("valor", "—")
-                        unidad = param_data.get("unidad", "") or "—"
-                    else:
-                        valor = param_data
-                        unidad = "—"
-
-                    tabla_data.append([
-                        Paragraph(str(param_nombre), td_style),
-                        Paragraph(str(valor), td_style),
-                        Paragraph(str(unidad), td_style),
-                    ])
-
-                tabla_params = Table(
-                    tabla_data,
-                    colWidths=[doc.width * 0.50, doc.width * 0.25, doc.width * 0.25],
-                    repeatRows=1,
-                )
-                tabla_params.setStyle(TableStyle([
-                    ("BACKGROUND", (0, 0), (-1, 0), GRIS_ENCABEZADO),
-                    ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
-                    ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
-                    ("GRID", (0, 0), (-1, -1), 0.5, GRIS_BORDE),
-                    ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, GRIS_FILA]),
-                    ("LEFTPADDING", (0, 0), (-1, -1), 6),
-                    ("RIGHTPADDING", (0, 0), (-1, -1), 6),
-                    ("TOPPADDING", (0, 0), (-1, -1), 2.5),
-                    ("BOTTOMPADDING", (0, 0), (-1, -1), 2.5),
-                ]))
-                bloques_valores.append([
-                    Paragraph(_texto_pdf(nombre_estudio), estilo_titulo_estudio),
-                    tabla_params,
-                    Spacer(1, 0.35 * cm),
+        # ===== Estudios de laboratorio (tabla) =====
+        for nombre_estudio, datos in estudios_valores.items():
+            parametros = datos.get("parametros", {}) or {}
+            if not parametros:
+                continue
+            tabla_data = [[
+                Paragraph("Parámetro", th_style),
+                Paragraph("Resultado", th_style),
+                Paragraph("Unidad", th_style),
+            ]]
+            for param_nombre, param_data in parametros.items():
+                if isinstance(param_data, dict):
+                    valor = param_data.get("valor", "—")
+                    unidad = param_data.get("unidad", "") or "—"
+                else:
+                    valor, unidad = param_data, "—"
+                tabla_data.append([
+                    Paragraph(_texto_pdf(param_nombre), td_style),
+                    Paragraph(_texto_pdf(valor), td_style),
+                    Paragraph(_texto_pdf(unidad), td_style),
                 ])
-            _agregar_en_pares(story, bloques_valores, encabezado_anexo)
-            encabezado_anexo = []
+            tabla_params = Table(
+                tabla_data,
+                colWidths=[doc.width * 0.50, doc.width * 0.25, doc.width * 0.25],
+                repeatRows=1,
+            )
+            tabla_params.setStyle(TableStyle([
+                ("BACKGROUND", (0, 0), (-1, 0), GRIS_ENCABEZADO),
+                ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
+                ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+                ("GRID", (0, 0), (-1, -1), 0.5, GRIS_BORDE),
+                ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, GRIS_FILA]),
+                ("LEFTPADDING", (0, 0), (-1, -1), 6),
+                ("RIGHTPADDING", (0, 0), (-1, -1), 6),
+                ("TOPPADDING", (0, 0), (-1, -1), 4),
+                ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
+            ]))
+            story.append(PageBreak())
+            story.append(Paragraph(_texto_pdf(nombre_estudio), estilo_titulo_estudio))
+            story.append(tabla_params)
 
-        # ===== 2) ESTUDIOS DE IMAGEN =====
-        if estudios_imagen:
-            encabezado_anexo.append(Paragraph(
-                "Estudios de imagen",
-                ParagraphStyle("anexo_sub_img", fontName=FUENTE_BOLD, fontSize=TAM_TEXTO, leading=LEADING,
-                               textColor=MORADO, spaceBefore=4, spaceAfter=4, keepWithNext=1)
-            ))
-
-            bloques_imagen = []
-            for nombre_estudio, datos in estudios_imagen.items():
-                # Imagen más chica (máx. 9 cm de alto) para que quepan 2 por página
-                img_flow = _crear_imagen(datos.get("imagen_url"), 14 * cm, 9 * cm)
-                contenido = img_flow or Paragraph("(No se pudo cargar la imagen)", estilos["caption"])
-                bloques_imagen.append([
-                    Paragraph(_texto_pdf(nombre_estudio), estilo_titulo_estudio),
-                    contenido,
-                    Spacer(1, 0.4 * cm),
-                ])
-            _agregar_en_pares(story, bloques_imagen, encabezado_anexo)
+        # ===== Estudios de imagen =====
+        for nombre_estudio, datos in estudios_imagen.items():
+            img_flow = _crear_imagen(datos.get("imagen_url"), doc.width, doc.height - 2 * cm)
+            story.append(PageBreak())
+            story.append(Paragraph(_texto_pdf(nombre_estudio), estilo_titulo_estudio))
+            story.append(img_flow or Paragraph("(No se pudo cargar la imagen)", estilos["caption"]))
 
     # ============================================================
     # 5) LIBRETO / GUIÓN DEL PACIENTE (página independiente)
     # ============================================================
     guion_paciente = instrucciones.get("guion_paciente", "").strip()
-    # El guión solo se imprime para "Paciente Estandarizado" (actor humano).
-    # En "Paciente Virtual" lo interpreta la IA y en "Estático" no hay paciente.
     es_estandarizado = str(info_caso.get("tipo_caso", "")).strip().lower() == "paciente estandarizado"
     libreto = [
         f for f in (instrucciones.get("libreto") or [])
         if isinstance(f, dict) and (str(f.get("medico") or "").strip() or str(f.get("paciente") or "").strip())
     ]
+    
     if (guion_paciente or libreto) and es_estandarizado:
         story.append(PageBreak())
+        
+        # 1. Encabezado: Clave - Circuito
+        story.append(Paragraph(
+            f"{_texto_pdf(clave_caso)} - {_texto_pdf(circuito_texto)}",
+            ParagraphStyle("enc_libreto", fontName=FUENTE_BOLD, fontSize=TAM_TEXTO, leading=LEADING,
+                           textColor=colors.HexColor("#6B7280"), spaceAfter=6, alignment=TA_RIGHT)
+        ))
+        
         estilo_centro = ParagraphStyle(
             "libreto_titulo", fontName=FUENTE_BOLD, fontSize=TAM_TEXTO, leading=LEADING,
             textColor=GRIS_TEXTO, alignment=1, spaceAfter=2
@@ -731,7 +644,7 @@ def generar_pdf_caso(clave_caso, info_caso):
         story.append(Paragraph("LIBRETO PARA EL PACIENTE", estilo_centro))
         story.append(Paragraph(_texto_pdf(str(info_caso.get("especialidad", "")).upper()), estilo_centro))
 
-        # Encabezado compacto: caso + datos del paciente (2 líneas)
+        # 2. Datos del paciente (sin el nombre del caso)
         edad_txt = info_caso.get("edad", "—")
         if str(edad_txt).isdigit():
             edad_txt = f"{edad_txt} años"
@@ -741,26 +654,21 @@ def generar_pdf_caso(clave_caso, info_caso):
         )
         story.append(Spacer(1, 0.1 * cm))
         story.append(Paragraph(
-            f'Caso: <b>{_texto_pdf(info_caso.get("nombre_caso") or "—")}</b> &nbsp;|&nbsp; '
-            f'Clave: <b>{_texto_pdf(clave_caso)}</b>', estilo_info
-        ))
-        story.append(Paragraph(
             f'Paciente: <b>{_texto_pdf(info_caso.get("nombre") or "—")}</b> &nbsp;|&nbsp; '
             f'Edad: <b>{_texto_pdf(edad_txt)}</b> &nbsp;|&nbsp; '
             f'Sexo: <b>{_texto_pdf(info_caso.get("sexo") or "—")}</b>', estilo_info
         ))
         story.append(Spacer(1, 0.35 * cm))
 
-        # Indicaciones generales para el actor: texto normal, sin recuadro.
-        # Solo la parte inicial: desde "Exploración física" en adelante no se imprime.
-        texto_indicaciones = _cortar_antes_de_exploracion(guion_paciente)
+        # 3. Indicaciones generales (Guión del paciente), completas
+        # 👇 Usamos _parrafos_pdf para que el texto largo se divida y NO se corte
+        texto_indicaciones = guion_paciente
         if texto_indicaciones:
-            estilo_guion = ParagraphStyle(
-                "guion_cuerpo", parent=estilos["cuerpo_grande"], spaceAfter=10,
-            )
-            story.append(Paragraph(_texto_pdf(texto_indicaciones), estilo_guion))
+            # _parrafos_pdf convierte el texto en varios párrafos para que fluyan a la siguiente hoja
+            story.extend(_parrafos_pdf(texto_indicaciones, estilos["cuerpo_grande"]))
+            story.append(Spacer(1, 0.3 * cm))
 
-        # Tabla del libreto: Médico | <columna del paciente>
+        # 4. Tabla del libreto (Médico / Paciente)
         if libreto:
             columna = str(instrucciones.get("libreto_columna") or "").strip() or "Paciente"
             th_lib = ParagraphStyle("lib_th", fontName=FUENTE_BOLD, fontSize=TAM_TEXTO,
@@ -773,6 +681,7 @@ def generar_pdf_caso(clave_caso, info_caso):
                     Paragraph(_texto_pdf(f.get("medico")), td_lib),
                     Paragraph(_texto_pdf(f.get("paciente")), td_lib),
                 ])
+            
             tabla_libreto = Table(filas, colWidths=[doc.width / 2] * 2, repeatRows=1)
             tabla_libreto.setStyle(TableStyle([
                 ("GRID", (0, 0), (-1, -1), 0.8, colors.black),
@@ -783,10 +692,12 @@ def generar_pdf_caso(clave_caso, info_caso):
                 ("TOPPADDING", (0, 0), (-1, -1), 6),
                 ("BOTTOMPADDING", (0, 0), (-1, -1), 6),
             ]))
-            story.append(tabla_libreto)
+            
+            # El KeepTogether en la tabla evitará que se parta a la mitad entre dos páginas
+            story.append(KeepTogether([tabla_libreto]))
 
     # ============================================================
-    # 5b) PREGUNTAS DE EVALUACIÓN (después del guión)
+    # 5b) PREGUNTAS DE EVALUACIÓN (SIEMPRE EN PÁGINA NUEVA)
     # ============================================================
     solucion = info_caso.get("solucion", {}) or {}
     preguntas = solucion.get("preguntas", []) or []
@@ -796,6 +707,7 @@ def generar_pdf_caso(clave_caso, info_caso):
     ]
 
     if preguntas_validas:
+        # Forzamos página nueva para que quede separado del libreto
         story.append(PageBreak())
         story.append(_seccion("Preguntas de evaluación", estilos))
         story.append(Paragraph(
@@ -804,7 +716,6 @@ def generar_pdf_caso(clave_caso, info_caso):
         ))
         story.append(Spacer(1, 0.2 * cm))
 
-        # Lista simple (Pregunta / Respuesta esperada) en lugar de tabla
         estilo_pregunta = ParagraphStyle(
             "pregunta_item", fontName=FUENTE_BOLD, fontSize=TAM_TEXTO,
             textColor=GRIS_TEXTO, leading=LEADING, spaceBefore=8, spaceAfter=3,
@@ -829,16 +740,6 @@ def generar_pdf_caso(clave_caso, info_caso):
     # ============================================================
     story.extend(_seccion_rubricas(info_caso, estilos, doc.width))
 
-    # ============ METADATA AL FINAL ============
-    story.append(Spacer(1, 0.5 * cm))
-    story.append(Paragraph(
-        f'<font color="#626779">'
-        f'Documento generado el '
-        f'{datetime.now(ZoneInfo("America/Mexico_City")).strftime("%d/%m/%Y %H:%M")} '
-        f'— Clave del caso: {clave_caso}</font>',
-        estilos["caption"]
-    ))
-
     doc.build(story)
     buffer.seek(0)
-    return buffer
+    return buffer
