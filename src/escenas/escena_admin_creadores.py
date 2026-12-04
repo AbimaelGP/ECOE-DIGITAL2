@@ -41,6 +41,22 @@ def crear_medico_supabase(identificador, nombre_completo, modulo_asignado, contr
     except Exception as e:
         return False, f"Error: {str(e)}"
 
+def restablecer_contrasena_medico(identificador, nueva_contrasena):
+    """Cambia la contraseña de un creador: guarda SOLO el hash SHA-256 en
+    usuarios.password_hash (no se guarda la contraseña en texto plano). Devuelve (ok, mensaje)."""
+    if not supabase: return False, "Supabase no conectado"
+    if not identificador or not nueva_contrasena: return False, "Faltan datos"
+    p_hash = hashlib.sha256(nueva_contrasena.encode()).hexdigest()
+    try:
+        r = (supabase.table("usuarios").update({"password_hash": p_hash})
+             .eq("identificador", identificador).eq("tipo_usuario", "medico").execute())
+    except Exception as e:
+        return False, f"Error: {e}"
+    if not r.data:
+        return False, f"No se encontró el usuario {identificador} (o RLS no permitió actualizarlo)"
+    return True, f"Contraseña de {identificador} actualizada"
+
+
 def obtener_medicos_supabase():
     if not supabase: return []
     try:
@@ -336,6 +352,35 @@ def mostrar():
                                 actualizar_campo_medico_supabase(row['identificador'], 'circuito_asignado', valor_circ); cambios = True
                     if cambios: st.success("Guardado"); st.rerun()
                     else: st.info("No hay cambios")
+            
+            # ===== Restablecer contraseña de un creador =====
+            msg_pass = st.session_state.pop("msg_restablecer_pass", None)
+            with st.expander("Restablecer contraseña de un creador", expanded=bool(msg_pass)):
+                if msg_pass:
+                    st.success(msg_pass)
+                n_pass = st.session_state.get("form_restablecer_pass_n", 0)
+                with st.form(f"form_restablecer_pass_{n_pass}"):
+                    col_id, col_pass = st.columns(2)
+                    nombres_pass = {m["identificador"]: m.get("nombre") or "" for m in meds}
+                    id_pass = col_id.selectbox("Creador", list(nombres_pass), index=None,
+                                               placeholder="Selecciona un creador",
+                                               format_func=lambda i: f"{nombres_pass[i]} ({i})")
+                    nueva_pass = col_pass.text_input("Nueva Contraseña", type="password")
+                    if st.form_submit_button("Actualizar Contraseña"):
+                        if not id_pass:
+                            st.error("Selecciona un creador")
+                        elif not (nueva_pass or "").strip():
+                            st.error("Escribe la nueva contraseña")
+                        else:
+                            ok, msg = restablecer_contrasena_medico(id_pass, nueva_pass)
+                            if ok:
+                                st.session_state["msg_restablecer_pass"] = (
+                                    f"La contraseña de {nombres_pass[id_pass]} ({id_pass}) se actualizó correctamente. "
+                                    "Guárdala en un lugar seguro: no se puede volver a consultar.")
+                                st.session_state["form_restablecer_pass_n"] = n_pass + 1   # limpia el formulario
+                                st.rerun()
+                            else:
+                                st.error(msg)
             
             # ===== Acciones con los seleccionados =====
             marcados_med = seleccionados(df_m_ed, "identificador")
