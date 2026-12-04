@@ -42,6 +42,15 @@ st.set_page_config(
     layout="wide"
 )
 
+# Ocultar el indicador de conexión de Streamlit ("Connection error", arriba a la derecha)
+st.markdown("""
+<style>
+div[data-testid="stConnectionStatus"] {
+    display: none !important;
+}
+</style>
+""", unsafe_allow_html=True)
+
 # Migraciones de base de datos (solo agregan; se aplican una vez si existe DATABASE_URL)
 aplicar_migraciones()
 
