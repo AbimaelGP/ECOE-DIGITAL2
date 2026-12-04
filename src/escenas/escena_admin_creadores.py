@@ -362,11 +362,14 @@ def mostrar():
                 with st.form(f"form_restablecer_pass_{n_pass}"):
                     col_id, col_pass = st.columns(2)
                     nombres_pass = {m["identificador"]: m.get("nombre") or "" for m in meds}
-                    id_pass = col_id.selectbox("Creador", list(nombres_pass),
+                    id_pass = col_id.selectbox("Creador", list(nombres_pass), index=None,
+                                               placeholder="Selecciona un creador",
                                                format_func=lambda i: f"{nombres_pass[i]} ({i})")
                     nueva_pass = col_pass.text_input("Nueva Contraseña", type="password")
                     if st.form_submit_button("Actualizar Contraseña"):
-                        if not (nueva_pass or "").strip():
+                        if not id_pass:
+                            st.error("Selecciona un creador")
+                        elif not (nueva_pass or "").strip():
                             st.error("Escribe la nueva contraseña")
                         else:
                             ok, msg = restablecer_contrasena_medico(id_pass, nueva_pass)
