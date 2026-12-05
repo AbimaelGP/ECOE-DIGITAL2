@@ -42,6 +42,52 @@ st.set_page_config(
     layout="wide"
 )
 
+# Ocultar el indicador de conexión de Streamlit ("Connection error", arriba a la derecha)
+st.markdown("""
+<style>
+div[data-testid="stConnectionStatus"] {
+    display: none !important;
+}
+</style>
+""", unsafe_allow_html=True)
+
+# Ocultar el modal central "Connection error / Is Streamlit still running?".
+# Ese modal usa el MISMO contenedor que los st.dialog de la app (stDialog / role="dialog"),
+# así que no se puede ocultar con CSS sin ocultar también los modales propios.
+# Este script solo actúa sobre el modal cuyo texto es el de error de conexión:
+# lo oculta y lo cierra (con su botón Close), para que no bloquee la pantalla.
+_JS_SIN_MODAL_CONEXION = """
+<script>
+(function () {
+  var w = window.parent && window.parent.document ? window.parent : window;
+  if (w.__ecoeSinModalConexion) return;
+  w.__ecoeSinModalConexion = true;
+  var doc = w.document;
+  var TEXTOS = ["Is Streamlit still running", "Streamlit server is not responding",
+                "Cannot connect to Streamlit"];
+  function revisar() {
+    var modales = doc.querySelectorAll('[data-testid="stDialog"], [role="dialog"]');
+    for (var i = 0; i < modales.length; i++) {
+      var texto = modales[i].textContent || "";
+      if (!TEXTOS.some(function (t) { return texto.indexOf(t) !== -1; })) continue;
+      var cont = modales[i].closest('[data-testid="stDialog"]') || modales[i];
+      cont.style.display = "none";
+      var cerrar = cont.querySelector('button[aria-label="Close"]');
+      if (cerrar && !cerrar.dataset.ecoeCerrado) { cerrar.dataset.ecoeCerrado = "1"; cerrar.click(); }
+    }
+  }
+  new w.MutationObserver(revisar).observe(doc.body, {childList: true, subtree: true});
+  revisar();
+})();
+</script>
+"""
+try:
+    st.html(_JS_SIN_MODAL_CONEXION, unsafe_allow_javascript=True)
+except TypeError:
+    # Streamlit anterior sin unsafe_allow_javascript: se ejecuta en un iframe invisible
+    import streamlit.components.v1 as _components
+    _components.html(_JS_SIN_MODAL_CONEXION, height=0)
+
 # Migraciones de base de datos (solo agregan; se aplican una vez si existe DATABASE_URL)
 aplicar_migraciones()
 
