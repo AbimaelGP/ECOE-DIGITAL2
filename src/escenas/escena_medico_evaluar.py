@@ -30,7 +30,8 @@ def mostrar_lista():
 
     c1, c2, c3, c4 = st.columns(4)
     examenes = sorted({str(f["fecha_examen"]) for f in filas if f["fecha_examen"]})
-    circuitos = sorted({f["circuito"] for f in filas})
+    # Todos los circuitos disponibles para el médico (no solo los que ya tienen filas)
+    circuitos = sorted(set(ed.circuitos_para_medico(medico)) | {f["circuito"] for f in filas})
     estaciones = sorted({f"Área {f['num_area']} · {f['area']}" for f in filas})
     f_exam = c1.selectbox("Examen (fecha)", ["Todos"] + examenes, key="mev_exam")
     f_circ = c2.selectbox("Circuito", ["Todos"] + circuitos, key="mev_circ")
@@ -54,6 +55,9 @@ def mostrar_lista():
         return True
 
     vista = [f for f in filas if pasa(f)]
+    if not vista and f_circ != "Todos":
+        st.info(f"El circuito {f_circ} no tiene estudiantes asignados en estaciones de tu área "
+                f"({medico.get('modulo_asignado') or 'sin área'}).")
     enviadas = sum(1 for f in vista if (f["mi_eval"] or {}).get("estatus") == "enviada")
     st.markdown(
         f'<div style="text-align:right;margin:4px 0 10px">{ui.badge(f"{len(vista)} registros")} '

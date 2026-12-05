@@ -264,11 +264,22 @@ def _estaciones_de_circuito(circuito):
     return estaciones
 
 
+def _norm_nombre(texto):
+    """Para comparar nombres de circuito/área sin que importen espacios de más,
+    mayúsculas o acentos ("Cirugia " == "Cirugía")."""
+    texto = unicodedata.normalize("NFD", str(texto or ""))
+    texto = "".join(c for c in texto if unicodedata.category(c) != "Mn")
+    return " ".join(texto.split()).casefold()
+
+
 def construir_filas(circuito_filtro=None, area_filtro=None):
     """Una fila por (estudiante, caso) según los circuitos asignados.
     Incluye modalidad, si completó la estación y ambas evaluaciones."""
     estudiantes = _tabla("perfiles_estudiantes")
-    circuitos = {c["nombre"]: c for c in _tabla("circuitos") if c.get("nombre")}
+    # Llave normalizada: un espacio de más o un acento distinto ya no deja fuera al circuito
+    circuitos = {_norm_nombre(c["nombre"]): c for c in _tabla("circuitos") if c.get("nombre")}
+    filtro_circ = {_norm_nombre(c) for c in circuito_filtro} if circuito_filtro else None
+    filtro_area = _norm_nombre(area_filtro) if area_filtro else None
     casos = {c["clave_caso"]: c for c in _tabla("casos_clinicos", "clave_caso, tipo_caso, especialidad, data, rubrica_competencias")}
     chats = {(h["matricula"], h["caso"]) for h in _tabla("historial_chat_estudiante", "matricula, caso")}
     pregs = {(h["matricula"], h["caso"]) for h in _tabla("historial_preguntas_estudiante", "matricula, caso")}
@@ -283,13 +294,14 @@ def construir_filas(circuito_filtro=None, area_filtro=None):
 
     filas = []
     for est in estudiantes:
-        nombre_circ = est.get("circuito_asignado")
-        if not nombre_circ or nombre_circ not in circuitos:
+        clave_circ = _norm_nombre(est.get("circuito_asignado"))
+        if not clave_circ or clave_circ not in circuitos:
             continue
-        if circuito_filtro and nombre_circ not in circuito_filtro:
+        if filtro_circ and clave_circ not in filtro_circ:
             continue
-        for estacion in _estaciones_de_circuito(circuitos[nombre_circ]):
-            if area_filtro and estacion["area"] != area_filtro:
+        nombre_circ = circuitos[clave_circ]["nombre"]
+        for estacion in _estaciones_de_circuito(circuitos[clave_circ]):
+            if filtro_area and _norm_nombre(estacion["area"]) != filtro_area:
                 continue
             clave = estacion["clave_caso"]
             caso = casos.get(clave, {})
@@ -324,6 +336,14 @@ def filas_para_medico(identificador):
     for f in filas:
         f["mi_eval"] = next((e for e in f["eval_docentes"] if e.get("evaluador") == identificador), None)
     return medico, filas
+
+
+def circuitos_para_medico(medico):
+    """Circuitos que el médico puede elegir en el filtro: el suyo, o todos si tiene "Todos"."""
+    circ = medico.get("circuito_asignado")
+    if circ and circ != "Todos":
+        return [circ]
+    return sorted({c["nombre"] for c in _tabla("circuitos", "nombre") if c.get("nombre")})
 
 
 # ===================== EVIDENCIA DEL ESTUDIANTE =====================
